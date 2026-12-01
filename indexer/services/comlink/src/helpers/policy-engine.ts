@@ -279,10 +279,38 @@ export class PolicyEngine {
     return userId;
   }
 
+  /**
+   * Takes the API user out of the root quorum of the user's sub-organization, leaving the other
+   * users as the quorum. From then on the API user can only sign what the user's policies allow.
+   *
+   * Does nothing if the API user is not in the quorum. That is the case when an earlier upload
+   * of the user's address got this far and then failed: only a member of the quorum can change
+   * it, so trying again would fail every time and the address could never be stored.
+   */
   async removeSelfFromRootQuorum(suborgId: string) {
-    const users = await this.turnkeySenderClient.getUsers({ organizationId: suborgId });
-    const userIds = users.users.filter((user) => user.userName !== 'API User').map((x) => x.userId);
+    const [users, { configs }] = await Promise.all([
+      this.turnkeySenderClient.getUsers({ organizationId: suborgId }),
+      this.turnkeySenderClient.getOrganizationConfigs({ organizationId: suborgId }),
+    ]);
+    const apiUserIds: string[] = users.users
+      .filter((user) => user.userName === 'API User')
+      .map((x) => x.userId);
+    // Only skipped when the quorum is known not to include the API user. If Turnkey does not
+    // report the quorum, the removal is attempted, so that the API user is never left in it.
+    const quorumUserIds: string[] | undefined = configs?.quorum?.userIds;
+    if (
+      quorumUserIds !== undefined &&
+      !quorumUserIds.some((userId: string) => apiUserIds.includes(userId))
+    ) {
+      logger.info({
+        at: 'policy-engine#removeSelfFromRootQuorum',
+        message: 'API user is not in the root quorum, nothing to remove',
+        suborgId,
+      });
+      return;
+    }
 
+    const userIds = users.users.filter((user) => user.userName !== 'API User').map((x) => x.userId);
     await this.turnkeySenderClient.updateRootQuorum({
       organizationId: suborgId,
       threshold: 1,
