@@ -48,3 +48,5 @@ jobs:
           go-version: '1.26'
       - name: Run golangci-lint
         run: make lint
+      - name: Lint recovery lock
+        run: make lint BUILD_TAGS=recoverylock_test

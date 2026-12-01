@@ -78,6 +78,9 @@ type (
 		shortTermTokenBuckets map[string]*shortTermTokenBucket
 
 		DaemonLiquidationInfo *liquidationtypes.DaemonLiquidationInfo
+
+		// matchGuard is nil unless the app installs one with SetMatchGuard.
+		matchGuard types.MatchGuard
 	}
 )
 
@@ -341,6 +344,13 @@ func (k Keeper) SetMemstoreInitialized(ctx sdk.Context) {
 		[]byte(types.KeyMemstoreInitialized),
 		[]byte{1},
 	)
+}
+
+// SetMatchGuard installs a guard that refuses matches of the orders it
+// reports (see ProcessSingleMatch). The app installs it only when
+// a recovery lock is configured.
+func (k *Keeper) SetMatchGuard(guard types.MatchGuard) {
+	k.matchGuard = guard
 }
 
 // Sets the ante handler after it has been constructed. This breaks a cycle between

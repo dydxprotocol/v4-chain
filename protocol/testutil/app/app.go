@@ -1158,6 +1158,21 @@ func (tApp *TestApp) CheckTx(req abcitypes.RequestCheckTx) abcitypes.ResponseChe
 	return *res
 }
 
+// RestartCrashingApp restarts the crashing app instance from its on-disk state and returns it. Until the next
+// block, the returned app is a node that restarted after the last commit: its check state has no block header.
+// It requires non-determinism checks (the crashing app runs only with them).
+func (tApp *TestApp) RestartCrashingApp() *app.App {
+	tApp.mtx.Lock()
+	defer tApp.mtx.Unlock()
+
+	if tApp.restartCrashingApp == nil {
+		tApp.builder.t.Fatal("RestartCrashingApp requires non-determinism checks")
+		return nil
+	}
+	tApp.restartCrashingApp()
+	return tApp.crashingApp
+}
+
 // panicIfChainIsHalted panics if the chain is halted.
 func (tApp *TestApp) panicIfChainIsHalted() {
 	if tApp.halted {
