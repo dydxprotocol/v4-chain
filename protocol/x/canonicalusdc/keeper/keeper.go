@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"context"
 	"encoding/binary"
 
 	errorsmod "cosmossdk.io/errors"
@@ -22,17 +23,18 @@ import (
 )
 
 type Keeper struct {
-	cdc               codec.BinaryCodec
-	storeKey          storetypes.StoreKey
-	accountKeeper     types.AccountKeeper
-	bankKeeper        types.BankKeeper
-	ics4Wrapper       types.ICS4Wrapper
-	ratelimitKeeper   types.RatelimitKeeper
-	channelKeeper     types.ChannelKeeper
-	connectionKeeper  types.ConnectionKeeper
-	clientKeeper      types.ClientKeeper
-	transferMsgServer types.TransferMsgServer
-	authorities       map[string]struct{}
+	cdc                  codec.BinaryCodec
+	storeKey             storetypes.StoreKey
+	accountKeeper        types.AccountKeeper
+	bankKeeper           types.BankKeeper
+	ics4Wrapper          types.ICS4Wrapper
+	ratelimitKeeper      types.RatelimitKeeper
+	channelKeeper        types.ChannelKeeper
+	connectionKeeper     types.ConnectionKeeper
+	clientKeeper         types.ClientKeeper
+	transferMsgServer    types.TransferMsgServer
+	accountToModuleGuard func(context.Context, sdk.AccAddress, string) error
+	authorities          map[string]struct{}
 }
 
 func NewKeeper(
@@ -59,6 +61,10 @@ func NewKeeper(
 		clientKeeper:     clientKeeper,
 		authorities:      lib.UniqueSliceToSet(authorities),
 	}
+}
+
+func (k *Keeper) SetAccountToModuleGuard(guard func(context.Context, sdk.AccAddress, string) error) {
+	k.accountToModuleGuard = guard
 }
 
 // EnsureModuleAccount makes the module address a module account. Coins can be

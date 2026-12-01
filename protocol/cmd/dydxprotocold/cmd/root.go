@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,6 +43,7 @@ import (
 	dydxapp "github.com/dydxprotocol/v4-chain/protocol/app"
 	"github.com/dydxprotocol/v4-chain/protocol/app/constants"
 	protocolflags "github.com/dydxprotocol/v4-chain/protocol/app/flags"
+	"github.com/dydxprotocol/v4-chain/protocol/app/recoverylock"
 
 	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
@@ -370,14 +372,23 @@ func newApp(
 
 	homeDir := cast.ToString(appOpts.Get(flags.FlagHome))
 	chainID := cast.ToString(appOpts.Get(flags.FlagChainID))
-	if chainID == "" {
-		// fallback to genesis chain-id
-		appGenesis, err := genutiltypes.AppGenesisFromFile(filepath.Join(homeDir, "config", "genesis.json"))
-		if err != nil {
+	genesisPath := cast.ToString(appOpts.Get("genesis_file"))
+	if genesisPath == "" {
+		genesisPath = filepath.Join("config", "genesis.json")
+	}
+	if !filepath.IsAbs(genesisPath) {
+		genesisPath = filepath.Join(homeDir, genesisPath)
+	}
+	appGenesis, err := genutiltypes.AppGenesisFromFile(genesisPath)
+	switch {
+	case err != nil:
+		if chainID == "" || !errors.Is(err, os.ErrNotExist) {
 			panic(err)
 		}
-
+	case chainID == "":
 		chainID = appGenesis.ChainID
+	case appGenesis.ChainID == recoverylock.MainnetChainID && chainID != appGenesis.ChainID:
+		panic(fmt.Sprintf("recovery lock: chain ID %q conflicts with genesis chain ID %q", chainID, appGenesis.ChainID))
 	}
 
 	snapshotDir := filepath.Join(cast.ToString(appOpts.Get(flags.FlagHome)), "data", "snapshots")

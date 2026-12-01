@@ -104,6 +104,7 @@ import (
 	"github.com/dydxprotocol/v4-chain/protocol/app/prepare"
 	"github.com/dydxprotocol/v4-chain/protocol/app/prepare/prices"
 	"github.com/dydxprotocol/v4-chain/protocol/app/process"
+	"github.com/dydxprotocol/v4-chain/protocol/app/recoverylock"
 
 	"github.com/dydxprotocol/v4-chain/protocol/app/vote_extensions"
 	"github.com/dydxprotocol/v4-chain/protocol/lib"
@@ -347,6 +348,9 @@ type App struct {
 	EpochsKeeper epochsmodulekeeper.Keeper
 
 	VaultKeeper vaultmodulekeeper.Keeper
+
+	// RecoveryLock is nil while app/recoverylock/params.json holds placeholders.
+	RecoveryLock *recoverylock.Lock
 	// this line is used by starport scaffolding # stargate/app/keeperDeclaration
 
 	ModuleManager *module.Manager
@@ -554,14 +558,34 @@ func New(
 		lib.GovModuleAddress.String(),
 	)
 
+	// Mainnet requires a valid production manifest before wiring the lock.
+	accountCodec := app.AccountKeeper.AddressCodec()
+	lockConfig := recoverylock.MustConfig(bApp.ChainID(), accountCodec, ModuleAccountAddrs(), logger)
+	app.RecoveryLock = recoverylock.New(
+		lockConfig,
+		appCodec,
+		accountCodec,
+		&app.DistrKeeper,
+		bApp.LastBlockHeight,
+		// The x/blocktime EndBlocker stores the height and time of every block.
+		func(ctx sdk.Context) (int64, time.Time) {
+			info := app.BlockTimeKeeper.GetPreviousBlockInfo(ctx)
+			return int64(info.Height), info.Timestamp
+		},
+	)
+	var dispatchRouter baseapp.MessageRouter = app.MsgServiceRouter()
+	if app.RecoveryLock != nil {
+		dispatchRouter = recoverylock.Router{Inner: dispatchRouter, L: app.RecoveryLock}
+	}
+
 	app.AuthzKeeper = authzkeeper.NewKeeper(
 		runtime.NewKVStoreService(keys[authzkeeper.StoreKey]),
 		appCodec,
-		app.MsgServiceRouter(),
+		dispatchRouter,
 		app.AccountKeeper,
 	)
 
-	app.BankKeeper = bankkeeper.NewBaseKeeper(
+	baseBankKeeper := bankkeeper.NewBaseKeeper(
 		appCodec,
 		runtime.NewKVStoreService(keys[banktypes.StoreKey]),
 		app.AccountKeeper,
@@ -569,11 +593,20 @@ func New(
 		lib.GovModuleAddress.String(),
 		logger,
 	)
+	app.BankKeeper = baseBankKeeper
+	guardedBank := recoverylock.Bank{Keeper: baseBankKeeper, Accounts: app.AccountKeeper, L: app.RecoveryLock}
+	if app.RecoveryLock != nil {
+		app.BankKeeper = guardedBank
+	}
+	var stakingBank stakingtypes.BankKeeper = app.BankKeeper
+	if app.RecoveryLock != nil {
+		stakingBank = recoverylock.StakingBank{BankKeeper: app.BankKeeper, L: app.RecoveryLock}
+	}
 	app.StakingKeeper = stakingkeeper.NewKeeper(
 		appCodec,
 		runtime.NewKVStoreService(keys[stakingtypes.StoreKey]),
 		app.AccountKeeper,
-		app.BankKeeper,
+		stakingBank,
 		lib.GovModuleAddress.String(),
 		addresscodec.NewBech32Codec(sdk.GetConfig().GetBech32ValidatorAddrPrefix()),
 		addresscodec.NewBech32Codec(sdk.GetConfig().GetBech32ConsensusAddrPrefix()),
@@ -616,8 +649,13 @@ func New(
 
 	// register the staking hooks
 	// NOTE: stakingKeeper above is passed by reference, so that it will contain these hooks
+	stakingHooks := []stakingtypes.StakingHooks{app.DistrKeeper.Hooks(), app.SlashingKeeper.Hooks()}
+	if app.RecoveryLock != nil {
+		// must run before the distribution hooks
+		stakingHooks = append([]stakingtypes.StakingHooks{recoverylock.StakingHooks{L: app.RecoveryLock}}, stakingHooks...)
+	}
 	app.StakingKeeper.SetHooks(
-		stakingtypes.NewMultiStakingHooks(app.DistrKeeper.Hooks(), app.SlashingKeeper.Hooks()),
+		stakingtypes.NewMultiStakingHooks(stakingHooks...),
 	)
 
 	// get skipUpgradeHeights from the app options
@@ -702,7 +740,7 @@ func New(
 		app.IBCKeeper.PortKeeper,                    // portKeeper
 		app.AccountKeeper,                           // accountKeeper
 		scopedICAHostKeeper,                         // scopedKeeper
-		app.MsgServiceRouter(),                      // msgRouter
+		dispatchRouter,                              // msgRouter
 		lib.GovModuleAddress.String(),               // authority
 	)
 
@@ -760,6 +798,9 @@ func New(
 		lib.GovModuleAddress.String(),
 	)
 	app.CanonicalUsdcKeeper.SetTransferMsgServer(app.TransferKeeper)
+	if app.RecoveryLock != nil {
+		app.CanonicalUsdcKeeper.SetAccountToModuleGuard(guardedBank.CheckAccountToModule)
+	}
 	transferMsgServer := canonicalusdcmodulekeeper.NewTransferDecorator(app.CanonicalUsdcKeeper)
 	transferModule := transfer.NewAppModule(app.TransferKeeper)
 	canonicalUsdcModule := canonicalusdcmodule.NewAppModule(*app.CanonicalUsdcKeeper)
@@ -1135,6 +1176,9 @@ func New(
 		app.IndexerEventManager,
 		app.FullNodeStreamingManager,
 	)
+	if app.RecoveryLock != nil {
+		app.SubaccountsKeeper.SetTransferGuards(app.RecoveryLock.CheckTransferSource, app.RecoveryLock.CheckWithdrawal)
+	}
 	subaccountsModule := subaccountsmodule.NewAppModule(
 		appCodec,
 		app.SubaccountsKeeper,
@@ -1211,6 +1255,9 @@ func New(
 		app.SubaccountsKeeper,
 	)
 	app.PerpetualsKeeper.SetClobKeeper(app.ClobKeeper)
+	if app.RecoveryLock != nil {
+		app.ClobKeeper.SetMatchGuard(app.RecoveryLock)
+	}
 
 	app.SendingKeeper = *sendingmodulekeeper.NewKeeper(
 		appCodec,
@@ -1244,6 +1291,10 @@ func New(
 	)
 	govPlusModule := govplusmodule.NewAppModule(appCodec, app.GovPlusKeeper)
 
+	var vaultSending vaultmoduletypes.SendingKeeper = app.SendingKeeper
+	if app.RecoveryLock != nil {
+		vaultSending = recoverylock.Sending{SendingKeeper: app.SendingKeeper, L: app.RecoveryLock}
+	}
 	app.VaultKeeper = *vaultmodulekeeper.NewKeeper(
 		appCodec,
 		keys[vaultmoduletypes.StoreKey],
@@ -1253,7 +1304,7 @@ func New(
 		app.DelayMsgKeeper,
 		app.PerpetualsKeeper,
 		app.PricesKeeper,
-		app.SendingKeeper,
+		vaultSending,
 		app.SubaccountsKeeper,
 		app.IndexerEventManager,
 		[]string{
@@ -1261,6 +1312,9 @@ func New(
 			delaymsgmoduletypes.ModuleAddress.String(),
 		},
 	)
+	if app.RecoveryLock != nil {
+		app.VaultKeeper.SetTransferSourceGuard(app.RecoveryLock.CheckTransferSource)
+	}
 	vaultModule := vaultmodule.NewAppModule(appCodec, app.VaultKeeper)
 	app.FeeTiersKeeper.SetVaultKeeper(app.VaultKeeper)
 
@@ -1302,7 +1356,7 @@ func New(
 			encodingConfig.TxConfig,
 		),
 		auth.NewAppModule(appCodec, app.AccountKeeper, nil, app.getSubspace(authtypes.ModuleName)),
-		bank.NewAppModule(appCodec, app.BankKeeper, app.AccountKeeper, app.getSubspace(banktypes.ModuleName)),
+		bank.NewAppModule(appCodec, baseBankKeeper, app.AccountKeeper, app.getSubspace(banktypes.ModuleName)),
 		authzmodule.NewAppModule(appCodec, app.AuthzKeeper, app.AccountKeeper, app.BankKeeper, app.interfaceRegistry),
 		capability.NewAppModule(appCodec, *app.CapabilityKeeper, false),
 		feegrantmodule.NewAppModule(appCodec, app.AccountKeeper, app.BankKeeper, app.FeeGrantKeeper, app.interfaceRegistry),
@@ -1567,9 +1621,14 @@ func New(
 	)
 
 	app.ModuleManager.RegisterInvariants(app.CrisisKeeper)
-	msgServer := newMsgServerOverrides(app.MsgServiceRouter(), map[string]any{
-		ibcTransferMsgServiceName: transferMsgServer,
-	})
+	msgOverrides := map[string]any{ibcTransferMsgServiceName: transferMsgServer}
+	if app.RecoveryLock != nil {
+		msgOverrides["cosmos.bank.v1beta1.Msg"] = recoverylock.BankMessages{
+			MsgServer: bankkeeper.NewMsgServerImpl(baseBankKeeper),
+			Bank:      guardedBank,
+		}
+	}
+	msgServer := newMsgServerOverrides(app.MsgServiceRouter(), msgOverrides)
 	app.configurator = module.NewConfigurator(app.appCodec, msgServer, app.GRPCQueryRouter())
 	err := app.ModuleManager.RegisterServices(app.configurator)
 	app.ModuleBasics = module.NewBasicManagerFromManager(
@@ -1880,7 +1939,10 @@ func (app *App) EndBlocker(ctx sdk.Context) (sdk.EndBlock, error) {
 	if err != nil {
 		return response, err
 	}
-	return response, err
+	if digest, active := app.RecoveryLock.ActivationDigest(ctx.BlockHeight(), ctx.BlockTime()); active {
+		app.BlockTimeKeeper.RecordRecoveryLockActivation(ctx, digest[:])
+	}
+	return response, nil
 }
 
 // Precommitter application updates before the commital of a block after all transactions have been delivered.
@@ -2026,6 +2088,10 @@ func (app *App) GetKVStoreKey() map[string]*storetypes.KVStoreKey {
 
 // buildAnteHandler builds an AnteHandler object configured for the app.
 func (app *App) buildAnteHandler(txConfig client.TxConfig) sdk.AnteHandler {
+	var anteSending sendingmoduletypes.SendingKeeper = app.SendingKeeper
+	if app.RecoveryLock != nil {
+		anteSending = recoverylock.Sending{SendingKeeper: app.SendingKeeper, L: app.RecoveryLock}
+	}
 	anteHandler, err := NewAnteHandler(
 		HandlerOptions{
 			HandlerOptions: ante.HandlerOptions{
@@ -2042,7 +2108,8 @@ func (app *App) buildAnteHandler(txConfig client.TxConfig) sdk.AnteHandler {
 			PerpetualsKeeper:  app.PerpetualsKeeper,
 			PricesKeeper:      app.PricesKeeper,
 			MarketMapKeeper:   &app.MarketMapKeeper,
-			SendingKeeper:     app.SendingKeeper,
+			SendingKeeper:     anteSending,
+			RecoveryLock:      app.RecoveryLock,
 		},
 	)
 	if err != nil {

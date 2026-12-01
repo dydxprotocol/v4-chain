@@ -23,6 +23,7 @@ type (
 		perpetualsKeeper    types.PerpetualsKeeper
 		pricesKeeper        types.PricesKeeper
 		sendingKeeper       types.SendingKeeper
+		transferSourceGuard func(sdk.Context, string) error
 		subaccountsKeeper   types.SubaccountsKeeper
 		indexerEventManager indexer_manager.IndexerEventManager
 		authorities         map[string]struct{}
@@ -57,6 +58,10 @@ func NewKeeper(
 		indexerEventManager: indexerEventManager,
 		authorities:         lib.UniqueSliceToSet(authorities),
 	}
+}
+
+func (k *Keeper) SetTransferSourceGuard(guard func(sdk.Context, string) error) {
+	k.transferSourceGuard = guard
 }
 
 func (k Keeper) HasAuthority(authority string) bool {

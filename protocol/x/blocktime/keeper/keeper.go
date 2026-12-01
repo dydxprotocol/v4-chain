@@ -66,6 +66,18 @@ func (k Keeper) SetAllDowntimeInfo(ctx sdk.Context, info *types.AllDowntimeInfo)
 	store.Set([]byte(types.AllDowntimeInfoKey), b)
 }
 
+func (k Keeper) GetRecoveryLockActivation(ctx sdk.Context) []byte {
+	return ctx.KVStore(k.storeKey).Get([]byte(types.RecoveryLockActivationKey))
+}
+
+func (k Keeper) RecordRecoveryLockActivation(ctx sdk.Context, digest []byte) {
+	store := ctx.KVStore(k.storeKey)
+	key := []byte(types.RecoveryLockActivationKey)
+	if !store.Has(key) {
+		store.Set(key, digest)
+	}
+}
+
 func (k Keeper) GetPreviousBlockInfo(ctx sdk.Context) types.BlockInfo {
 	store := ctx.KVStore(k.storeKey)
 	bytes := store.Get([]byte(types.PreviousBlockInfoKey))

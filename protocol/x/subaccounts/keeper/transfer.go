@@ -162,6 +162,12 @@ func (k Keeper) WithdrawFundsFromSubaccountToAccount(
 	assetId uint32,
 	quantums *big.Int,
 ) error {
+	if k.withdrawalGuard != nil {
+		if err := k.withdrawalGuard(ctx, fromSubaccountId.Owner, toAccount); err != nil {
+			return err
+		}
+	}
+
 	// TODO(DEC-715): Support non-USDC assets.
 	if assetId != assettypes.AssetUsdc.Id {
 		return types.ErrAssetTransferThroughBankNotImplemented
@@ -493,6 +499,12 @@ func (k Keeper) TransferFundsFromSubaccountToSubaccount(
 	assetId uint32,
 	quantums *big.Int,
 ) error {
+	if k.transferSourceGuard != nil {
+		if err := k.transferSourceGuard(ctx, senderSubaccountId.Owner); err != nil {
+			return err
+		}
+	}
+
 	// TODO(DEC-715): Support non-USDC assets.
 	if assetId != assettypes.AssetUsdc.Id {
 		return types.ErrAssetTransferThroughBankNotImplemented
