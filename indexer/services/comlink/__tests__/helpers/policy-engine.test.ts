@@ -92,6 +92,7 @@ describe('policy-engine', () => {
   };
   let turnkeyClient: {
     getUsers: jest.Mock,
+    getOrganizationConfigs: jest.Mock,
     getPolicies: jest.Mock,
     createPolicy: jest.Mock,
     updateRootQuorum: jest.Mock,
@@ -175,6 +176,10 @@ describe('policy-engine', () => {
           { userName: 'End User', userId: 'end-user-id' },
           { userName: 'API User', userId: API_USER_ID },
         ],
+      }),
+      // As a new account is created: both users in the root quorum.
+      getOrganizationConfigs: jest.fn().mockResolvedValue({
+        configs: { quorum: { threshold: 1, userIds: ['end-user-id', API_USER_ID] } },
       }),
       getPolicies: jest.fn().mockResolvedValue({ policies: [] }),
       createPolicy: jest.fn().mockResolvedValue({}),
@@ -356,6 +361,58 @@ describe('policy-engine', () => {
         );
       }
       expect((await getUser()).injective_address).toEqual(INJECTIVE_ADDRESS);
+    });
+  });
+
+  describe('removeSelfFromRootQuorum', () => {
+    it('leaves the other users as the root quorum when the API user is in it', async () => {
+      await engine.removeSelfFromRootQuorum(SUBORG_ID);
+
+      expect(turnkeyClient.getOrganizationConfigs).toHaveBeenCalledWith({
+        organizationId: SUBORG_ID,
+      });
+      expect(turnkeyClient.updateRootQuorum).toHaveBeenCalledTimes(1);
+      expect(turnkeyClient.updateRootQuorum).toHaveBeenCalledWith({
+        organizationId: SUBORG_ID,
+        threshold: 1,
+        userIds: ['end-user-id'],
+      });
+    });
+
+    it('does nothing when the API user is no longer in the root quorum', async () => {
+      // As it is after an earlier attempt removed it and then failed.
+      turnkeyClient.getOrganizationConfigs.mockResolvedValue({
+        configs: { quorum: { threshold: 1, userIds: ['end-user-id'] } },
+      });
+
+      await engine.removeSelfFromRootQuorum(SUBORG_ID);
+
+      expect(turnkeyClient.updateRootQuorum).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no quorum', { configs: {} }],
+      ['no configs', {}],
+    ])('still removes the API user when Turnkey reports %s', async (
+      _name: string,
+      response: object,
+    ) => {
+      turnkeyClient.getOrganizationConfigs.mockResolvedValue(response);
+
+      await engine.removeSelfFromRootQuorum(SUBORG_ID);
+
+      expect(turnkeyClient.updateRootQuorum).toHaveBeenCalledWith({
+        organizationId: SUBORG_ID,
+        threshold: 1,
+        userIds: ['end-user-id'],
+      });
+    });
+
+    it('fails when the root quorum cannot be read', async () => {
+      turnkeyClient.getOrganizationConfigs.mockRejectedValue(new Error('not permitted'));
+
+      await expect(engine.removeSelfFromRootQuorum(SUBORG_ID)).rejects.toThrow('not permitted');
+      expect(turnkeyClient.updateRootQuorum).not.toHaveBeenCalled();
     });
   });
 
