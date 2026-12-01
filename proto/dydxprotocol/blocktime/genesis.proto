@@ -9,4 +9,5 @@ import "dydxprotocol/blocktime/params.proto";
 // GenesisState defines the blocktime module's genesis state.
 message GenesisState {
   DowntimeParams params = 1 [ (gogoproto.nullable) = false ];
+  bytes recovery_lock_activation = 2;
 }

@@ -1,0 +1,4 @@
+# TEST VALUES for unit tests and local chains (private keys are sha256 of "recoverylock-test-listed-<i>"). Never use them on a real chain.
+dydx1p8v4sd70qvvg737wthgeuafc7hh20uf594tjkt
+dydx1udx7a8ujgc6h95qt9cpxdrcu4t5nkz8shcw524
+dydx19pl7sv85wc6hhrn9rtgu3p96yczdwft5lnl9yl
