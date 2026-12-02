@@ -296,7 +296,8 @@ func (l *Lock) CheckTxPolicy(ctx sdk.Context, tx sdk.Tx) error {
 		}
 		return nil
 	}
-	payer, granter := feeTx.FeePayer(), feeTx.FeeGranter()
+	payer := feeTx.FeePayer()
+	granter, granterSet := feeGranter(feeTx)
 	if l.cfg.isListed(payer) || l.cfg.isListed(granter) {
 		involved = true
 	}
@@ -306,7 +307,7 @@ func (l *Lock) CheckTxPolicy(ctx sdk.Context, tx sdk.Tx) error {
 	if !l.cfg.isFeePayer(payer) {
 		return lockedf("fee must be paid by one of the configured fee payers")
 	}
-	if len(granter) != 0 {
+	if granterSet {
 		return lockedf("fee grants are not allowed")
 	}
 	if feeTx.GetFee().IsZero() {
@@ -316,4 +317,20 @@ func (l *Lock) CheckTxPolicy(ctx sdk.Context, tx sdk.Tx) error {
 		return lockedf("smart account authenticators are not allowed")
 	}
 	return nil
+}
+
+// feeGranter returns the transaction's fee granter and whether one is set.
+// The SDK getter panics on a granter that is not a valid address, which
+// ValidateBasic does not check and the clob ante branch never reads. Such a
+// granter is set but is no account, so it is returned as nil: a transaction
+// that involves no listed address passes as it did before the lock, and the
+// replay of the operations queue is not cut short by the panic.
+func feeGranter(feeTx sdk.FeeTx) (granter []byte, set bool) {
+	defer func() {
+		if recover() != nil {
+			granter, set = nil, true
+		}
+	}()
+	granter = feeTx.FeeGranter()
+	return granter, len(granter) != 0
 }
