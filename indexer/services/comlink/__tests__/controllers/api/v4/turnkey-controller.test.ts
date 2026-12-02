@@ -1,13 +1,23 @@
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
-import { TurnkeyController } from '../../../../src/controllers/api/v4/turnkey-controller';
+import express from 'express';
+import request from 'supertest';
+import {
+  router as turnkeyRouter,
+  TurnkeyController,
+} from '../../../../src/controllers/api/v4/turnkey-controller';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { SigninMethod } from '../../../../src/types';
 import { PolicyEngine } from '../../../../src/helpers/policy-engine';
 import { extractEmailFromOidcToken } from '../../../../src/lib/turnkey-helpers';
 import { isAllowedMagicLink } from '../../../../src/lib/utils';
 import { TurnkeyError } from '../../../../src/lib/errors';
-import { turnkeyNewSuborgGlobalLimiter } from '../../../../src/caches/rate-limiters';
+import {
+  defaultRateLimiter,
+  ratelimitRedis,
+  turnkeyIpRateLimiter,
+  turnkeyNewSuborgGlobalLimiter,
+} from '../../../../src/caches/rate-limiters';
 import config from '../../../../src/config';
 
 jest.mock('../../../../src/config', () => ({
@@ -209,6 +219,64 @@ describe('TurnkeyController', () => {
           config.RATE_LIMIT_ENABLED = false;
         }
       });
+    });
+
+    describe('while the rate-limit store is not ready', () => {
+      const client: any = ratelimitRedis.client;
+      let ready: boolean;
+
+      beforeEach(() => {
+        config.RATE_LIMIT_ENABLED = true;
+        ready = client.ready;
+        client.ready = false;
+      });
+
+      afterEach(() => {
+        client.ready = ready;
+        config.RATE_LIMIT_ENABLED = false;
+      });
+
+      it('signs in an existing user but refuses a new sub-org', async () => {
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+          activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+        } as any);
+
+        const response = await controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'test@example.com',
+          targetPublicKey: 'target-public-key',
+        });
+        expect(response.apiKeyId).toEqual('api-key-id');
+
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'new-user-store-down@example.com',
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(TurnkeyError);
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+      });
+
+      it.each(['/signin', '/uploadAddress'])(
+        '%s fails open instead of refusing',
+        async (path: string) => {
+          // As the client answers while it is not ready: it fails at once, nothing is queued.
+          const consumes = [defaultRateLimiter, turnkeyIpRateLimiter].map(
+            (limiter) => jest.spyOn(limiter, 'consume').mockRejectedValue(new Error('not ready')),
+          );
+          try {
+            // An empty body stops at validation, after the limiters.
+            await request(express().use(express.json()).use(turnkeyRouter))
+              .post(path)
+              .set('cf-connecting-ip', '203.0.113.30')
+              .send({})
+              .expect(400);
+            consumes.forEach((consume) => expect(consume).toHaveBeenCalledTimes(1));
+          } finally {
+            consumes.forEach((consume) => consume.mockRestore());
+          }
+        },
+      );
     });
 
     describe('Social signin', () => {
