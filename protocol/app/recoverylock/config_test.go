@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -26,6 +27,8 @@ func readTestData(t *testing.T) (listed, paramsJSON []byte) {
 	return listed, paramsJSON
 }
 
+// committedPlaceholderFields are the params.json fields that hold Placeholder
+// until the release values are set before the tag.
 var committedPlaceholderFields = []string{
 	"activation_height",
 	"activation_time_estimate",
@@ -34,27 +37,60 @@ var committedPlaceholderFields = []string{
 	"expiry_time",
 }
 
-// TestEmbeddedConfigNotSet: the committed params.json holds placeholders, so
-// a non-mainnet app wires no lock.
-func TestEmbeddedConfigNotSet(t *testing.T) {
+// draftManifest returns the committed params.json with every release field
+// holding Placeholder. The tests of the placeholder rules use it instead of
+// the embedded file, so they hold before and after the release values are set.
+func draftManifest(t *testing.T) []byte {
+	t.Helper()
+	return fill(t, committedPlaceholderFields...)
+}
+
+// useManifest embeds paramsJSON as params.json until the test ends.
+func useManifest(t *testing.T, paramsJSON []byte) {
+	t.Helper()
+	committed := paramsFile
+	t.Cleanup(func() { paramsFile = committed })
+	paramsFile = paramsJSON
+}
+
+// TestEmbeddedManifest: the committed params.json is either the draft, with
+// exactly the release fields pending, or a manifest that passes the release
+// rules. A partly filled manifest fails.
+func TestEmbeddedManifest(t *testing.T) {
 	ac := address.NewBech32Codec("dydx")
+	cfg, _, err := parseConfig(listedFile, paramsFile, ac, nil, false)
+	if errors.Is(err, ErrNotSet) {
+		require.EqualError(t, err, "params: "+ErrNotSet.Error()+": "+strings.Join(committedPlaceholderFields, ", "))
+		require.Nil(t, cfg)
+		return
+	}
+	require.NoError(t, err)
+	require.Len(t, cfg.listed, 582)
+}
+
+// TestDraftConfigNotSet: while params.json holds placeholders, a non-mainnet
+// app wires no lock.
+func TestDraftConfigNotSet(t *testing.T) {
+	ac := address.NewBech32Codec("dydx")
+	draft := draftManifest(t)
 	for _, test := range []bool{false, true} {
-		cfg, _, err := parseConfig(listedFile, paramsFile, ac, nil, test)
+		cfg, _, err := parseConfig(listedFile, draft, ac, nil, test)
 		require.ErrorIs(t, err, ErrNotSet)
 		require.ErrorContains(t, err, strings.Join(committedPlaceholderFields, ", "))
 		require.Nil(t, cfg)
 	}
+	useManifest(t, draft)
 	require.Nil(t, MustConfig("localnet", ac, nil, nil))
 	require.Nil(t, New(nil, nil, ac, nil, nil, nil))
 }
 
 func TestMainnetStartupManifest(t *testing.T) {
 	ac := address.NewBech32Codec("dydx")
-	production := fill(t)
-	draft := paramsFile
-	backingList := listedFile
-	t.Cleanup(func() { paramsFile, listedFile = draft, backingList })
+	production, draft := fill(t), draftManifest(t)
+	backingParams, backingList := paramsFile, listedFile
+	t.Cleanup(func() { paramsFile, listedFile = backingParams, backingList })
 
+	paramsFile = draft
 	_, _, err := parseConfig(listedFile, draft, ac, nil, false)
 	require.ErrorIs(t, err, ErrNotSet)
 	require.PanicsWithValue(t, fmt.Sprintf("recovery lock config for chain %q: %v", MainnetChainID, err), func() {
@@ -85,8 +121,9 @@ const (
 	testActivationTime   = testRefTime + 641_500
 )
 
-// fill replaces the placeholders of the committed params.json with release
-// values, except the fields in keep.
+// fill sets the release fields of the committed params.json to release
+// values, except the fields in keep, which hold Placeholder. The result does
+// not depend on whether the committed file still holds placeholders.
 func fill(t *testing.T, keep ...string) []byte {
 	t.Helper()
 	var m map[string]any
@@ -99,7 +136,9 @@ func fill(t *testing.T, keep ...string) []byte {
 		"expiry_time":              testActivationTime + 2*MinReleaseUnbondingSeconds + ExpiryMarginSeconds,
 	}
 	for _, k := range committedPlaceholderFields {
-		if !slices.Contains(keep, k) {
+		if slices.Contains(keep, k) {
+			m[k] = Placeholder
+		} else {
 			m[k] = values[k]
 		}
 	}
