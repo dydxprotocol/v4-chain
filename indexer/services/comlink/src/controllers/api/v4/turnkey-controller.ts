@@ -362,14 +362,14 @@ export class TurnkeyController extends Controller {
 
 const turnkeyIpKey = (_req: express.Request, ipAddr: string): string => ipRateLimitKey(ipAddr);
 
-// The Turnkey routes skip their limiters while the rate-limit store is not ready (last argument
-// below), so existing users can still sign in during an outage. A new sub-org is still refused
-// then (reserveNewSuborgSlot fails closed), so sign-ups stay capped.
+// The Turnkey routes fail open while the rate-limit store is down, like other routes, so existing
+// users can still sign in during an outage. A new sub-org is still refused then
+// (reserveNewSuborgSlot fails closed), so sign-ups stay capped.
 
 router.post(
   '/signin',
-  rateLimiterMiddleware(defaultRateLimiter, undefined, undefined, true),
-  rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, turnkeyIpKey, true),
+  rateLimiterMiddleware(defaultRateLimiter),
+  rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, turnkeyIpKey),
   ...CheckSignInSchema,
   handleValidationErrors,
   ExportResponseCodeStats({ controllerName }),
@@ -412,8 +412,8 @@ router.post(
 
 router.post(
   '/uploadAddress',
-  rateLimiterMiddleware(defaultRateLimiter, undefined, undefined, true),
-  rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, turnkeyIpKey, true),
+  rateLimiterMiddleware(defaultRateLimiter),
+  rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, turnkeyIpKey),
   ...CheckUploadDydxAddressSchema,
   handleValidationErrors,
   ExportResponseCodeStats({ controllerName }),

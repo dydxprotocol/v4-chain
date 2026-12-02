@@ -258,9 +258,9 @@ describe('TurnkeyController', () => {
       });
 
       it.each(['/signin', '/uploadAddress'])(
-        '%s skips its limiters instead of refusing or waiting on the store',
+        '%s fails open instead of refusing',
         async (path: string) => {
-          // Mocked: with ready=false a real command would wait in the client's offline queue.
+          // As the client answers while it is not ready: it fails at once, nothing is queued.
           const consumes = [defaultRateLimiter, turnkeyIpRateLimiter].map(
             (limiter) => jest.spyOn(limiter, 'consume').mockRejectedValue(new Error('not ready')),
           );
@@ -271,7 +271,7 @@ describe('TurnkeyController', () => {
               .set('cf-connecting-ip', '203.0.113.30')
               .send({})
               .expect(400);
-            consumes.forEach((consume) => expect(consume).not.toHaveBeenCalled());
+            consumes.forEach((consume) => expect(consume).toHaveBeenCalledTimes(1));
           } finally {
             consumes.forEach((consume) => consume.mockRestore());
           }

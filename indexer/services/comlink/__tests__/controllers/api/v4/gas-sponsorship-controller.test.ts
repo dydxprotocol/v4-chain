@@ -13,7 +13,7 @@ import {
 import { redis } from '@dydxprotocol-indexer/redis';
 import request from 'supertest';
 
-import { ratelimitRedis } from '../../../../src/caches/rate-limiters';
+import { gasSponsorshipRateLimiter, ratelimitRedis } from '../../../../src/caches/rate-limiters';
 import config, { configSchema } from '../../../../src/config';
 import IndexV4 from '../../../../src/controllers/api/index-v4';
 import {
@@ -269,6 +269,32 @@ describe('gas-sponsorship-controller#V4', () => {
 
       // Another IP address has its own allowance of requests.
       expect((await postFrom('203.0.113.8')).status).toEqual(200);
+    });
+
+    it('sponsors while the rate-limit store is not ready', async () => {
+      config.RATE_LIMIT_ENABLED = true;
+      const client: any = ratelimitRedis.client;
+      const ready: boolean = client.ready;
+      client.ready = false;
+      try {
+        // The real client: with its offline queue off it fails the limiter call at once.
+        expect((await postFrom('203.0.113.9')).status).toEqual(200);
+      } finally {
+        client.ready = ready;
+      }
+      expect(sponsor).toHaveBeenCalledTimes(1);
+    });
+
+    it('sponsors when the rate-limit store errors', async () => {
+      config.RATE_LIMIT_ENABLED = true;
+      const consume = jest.spyOn(gasSponsorshipRateLimiter, 'consume')
+        .mockRejectedValueOnce(new Error('READONLY'));
+      try {
+        expect((await postFrom('203.0.113.10')).status).toEqual(200);
+      } finally {
+        consume.mockRestore();
+      }
+      expect(sponsor).toHaveBeenCalledTimes(1);
     });
   });
 
