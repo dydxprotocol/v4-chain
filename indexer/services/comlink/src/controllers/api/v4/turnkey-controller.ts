@@ -362,8 +362,9 @@ export class TurnkeyController extends Controller {
 
 const turnkeyIpKey = (_req: express.Request, ipAddr: string): string => ipRateLimitKey(ipAddr);
 
-// The Turnkey routes refuse with 503 while the rate-limit store is not ready (last argument
-// below): every sign-in sends an email or creates a sub-org, so they must not run unlimited.
+// The Turnkey routes skip their limiters while the rate-limit store is not ready (last argument
+// below), so existing users can still sign in during an outage. A new sub-org is still refused
+// then (reserveNewSuborgSlot fails closed), so sign-ups stay capped.
 
 router.post(
   '/signin',

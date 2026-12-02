@@ -651,7 +651,7 @@ describe('rateLimit', () => {
   });
 
   describe('rate-limit store not ready', () => {
-    it('refuses with 503, without touching the store, when the route opts in', async () => {
+    it('skips the limiter, without touching the store, when the route opts in', async () => {
       const client: any = ratelimitRedis.client;
       const ready: boolean = client.ready;
       const consume = jest.spyOn(defaultRateLimiter, 'consume');
@@ -660,29 +660,24 @@ describe('rateLimit', () => {
       req.headers = defaultHeaders;
       try {
         await rateLimiterMiddleware(defaultRateLimiter, undefined, undefined, true)(req, res, next);
-        expect(res.status).toHaveBeenCalledWith(503);
+        expect(res.status).not.toHaveBeenCalled();
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(consume).not.toHaveBeenCalled();
         expect(increment).toHaveBeenCalledWith(
           `${config.SERVICE_NAME}.rate_limit_store_not_ready`, 1,
-          { key_prefix: defaultRateLimiter.keyPrefix, reason: 'not_ready' },
+          { key_prefix: defaultRateLimiter.keyPrefix },
         );
-        expect(next).not.toHaveBeenCalled();
-        expect(consume).not.toHaveBeenCalled();
       } finally {
         client.ready = ready;
       }
     });
 
-    it('refuses with 503 when the store errors and the route opts in', async () => {
+    it('fails open on store errors when the route opts in', async () => {
       jest.spyOn(defaultRateLimiter, 'consume').mockRejectedValueOnce(new Error('READONLY'));
-      const increment = jest.spyOn(stats, 'increment');
       req.headers = defaultHeaders;
       await rateLimiterMiddleware(defaultRateLimiter, undefined, undefined, true)(req, res, next);
-      expect(res.status).toHaveBeenCalledWith(503);
-      expect(increment).toHaveBeenCalledWith(
-        `${config.SERVICE_NAME}.rate_limit_store_not_ready`, 1,
-        { key_prefix: defaultRateLimiter.keyPrefix, reason: 'error' },
-      );
-      expect(next).not.toHaveBeenCalled();
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
     });
 
     it('fails open on store errors when the route does not opt in', async () => {
