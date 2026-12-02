@@ -22,6 +22,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
@@ -142,6 +143,9 @@ type txOpts struct {
 	fee     sdk.Coins
 	payer   sdk.AccAddress
 	granter sdk.AccAddress
+	// rawGranter is written to the fee granter field as is, so it can hold
+	// a string that is not an address.
+	rawGranter string
 	// signers in the order the transaction lists them: message signers
 	// first, then the fee payer when it is not a message signer.
 	signers []sdk.AccAddress
@@ -174,6 +178,11 @@ func signedTx(t testing.TB, ctx sdk.Context, dydx *app.App, o txOpts) []byte {
 	}
 	if o.granter != nil {
 		b.SetFeeGranter(o.granter)
+	}
+	if o.rawGranter != "" {
+		raw, ok := b.(interface{ GetProtoTx() *txtypes.Tx })
+		require.True(t, ok)
+		raw.GetProtoTx().AuthInfo.Fee.Granter = o.rawGranter
 	}
 	if o.ext != nil {
 		eb, ok := b.(authtx.ExtensionOptionsTxBuilder)

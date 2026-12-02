@@ -197,6 +197,78 @@ func TestRecoveryLockRetainedPlacementReplay(t *testing.T) {
 	require.Equal(t, big.NewInt(-150_000_000), perpQuantums(state, tApp, constants.Carl_Num0))
 }
 
+// TestRecoveryLockReplayMalformedFeeGranter: the clob ante branch never reads
+// the fee granter, so a short-term placement whose fee granter is not an
+// address is admitted before activation. When the lock activates with that
+// placement still in the operations queue, the replay applies the lock policy
+// to it. The policy does not panic on the granter, so that placement and
+// every operation queued after it are replayed, proposed and settled. With a
+// listed signer the same granter is refused as a fee grant.
+func TestRecoveryLockReplayMalformedFeeGranter(t *testing.T) {
+	tApp := newLockAppWith(t, 4, farExpiry, closeGenesis)
+	ctx := tApp.AdvanceToBlock(2, testapp.AdvanceToBlockOptions{})
+	const malformed = "not-an-address"
+
+	bid := func(clientID uint32) clobtypes.Order {
+		return clobtypes.Order{
+			OrderId:      clobtypes.OrderId{SubaccountId: constants.Dave_Num0, ClientId: clientID, ClobPairId: 0},
+			Side:         clobtypes.Order_SIDE_BUY,
+			Quantums:     10_000_000,
+			Subticks:     50_000_000_000,
+			GoodTilOneof: &clobtypes.Order_GoodTilBlock{GoodTilBlock: 20},
+		}
+	}
+	sell := func(clientID uint32) clobtypes.Order {
+		o := bid(clientID)
+		o.OrderId.SubaccountId = constants.Carl_Num0
+		o.Side = clobtypes.Order_SIDE_SELL
+		o.TimeInForce = clobtypes.Order_TIME_IN_FORCE_IOC
+		return o
+	}
+	malformedBid, firstSell, laterBid, laterSell := bid(60), sell(61), bid(62), sell(63)
+
+	// CheckTx after block 2 evaluates height 3: the lock is not active yet.
+	// Each sell matches the bid before it, which puts all four placements
+	// into the operations queue, the malformed one first.
+	res := checkTx(tApp, signedTx(t, ctx, tApp.App, txOpts{
+		msgs:       []sdk.Msg{clobtypes.NewMsgPlaceOrder(malformedBid)},
+		signers:    []sdk.AccAddress{attacker},
+		rawGranter: malformed,
+	}))
+	require.True(t, res.IsOK(), res.Log)
+	for _, o := range []clobtypes.Order{firstSell, laterBid, laterSell} {
+		res = placeOrder(t, ctx, tApp, o)
+		require.True(t, res.IsOK(), res.Log)
+	}
+	all := []clobtypes.Order{malformedBid, firstSell, laterBid, laterSell}
+	queued := queuedPlacements(ctx, tApp)
+	for _, o := range all {
+		require.True(t, queued[o.OrderId], "queued before activation: %v", o.OrderId)
+	}
+
+	// Block 3 commits without the queued operations, so all placements stay
+	// in the queue and are replayed after it, when CheckTx evaluates height 4.
+	ctx = tApp.AdvanceToBlock(3, testapp.AdvanceToBlockOptions{DeliverTxsOverride: [][]byte{
+		constants.ValidEmptyMsgProposedOperationsTxBytes, constants.EmptyMsgAddPremiumVotesTxBytes,
+	}})
+	require.Equal(t, big.NewInt(0), perpQuantums(committed(tApp), tApp, constants.Dave_Num0))
+	queued = queuedPlacements(ctx, tApp)
+	for _, o := range all {
+		require.True(t, queued[o.OrderId], "replayed with the lock active: %v", o.OrderId)
+	}
+
+	// A listed signer's close with the same granter is refused.
+	closing := cosigned(clobtypes.NewMsgPlaceOrder(aliceClose))
+	closing.rawGranter = malformed
+	res = checkTx(tApp, signedTx(t, ctx, tApp.App, closing))
+	requireLocked(t, res.Codespace, res.Code, res.Log)
+
+	// The proposal of block 4 carries the replayed operations and settles them.
+	tApp.AdvanceToBlock(4, testapp.AdvanceToBlockOptions{})
+	require.Equal(t, big.NewInt(20_000_000), perpQuantums(committed(tApp), tApp, constants.Dave_Num0))
+	require.Equal(t, big.NewInt(100_000_000), perpQuantums(committed(tApp), tApp, constants.Alice_Num0))
+}
+
 // TestRecoveryLockProposalRefusalFallback: a placement in the operations
 // queue that the lock refuses at the proposal's operations validation makes
 // the proposer propose an empty operations transaction instead of failing the
