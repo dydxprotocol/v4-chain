@@ -1,10 +1,24 @@
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
-import { TurnkeyController } from '../../../../src/controllers/api/v4/turnkey-controller';
+import express from 'express';
+import request from 'supertest';
+import {
+  router as turnkeyRouter,
+  TurnkeyController,
+} from '../../../../src/controllers/api/v4/turnkey-controller';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { SigninMethod } from '../../../../src/types';
 import { PolicyEngine } from '../../../../src/helpers/policy-engine';
 import { extractEmailFromOidcToken } from '../../../../src/lib/turnkey-helpers';
+import { isAllowedMagicLink } from '../../../../src/lib/utils';
+import { TurnkeyError } from '../../../../src/lib/errors';
+import {
+  defaultRateLimiter,
+  ratelimitRedis,
+  turnkeyIpRateLimiter,
+  turnkeyNewSuborgGlobalLimiter,
+} from '../../../../src/caches/rate-limiters';
+import config from '../../../../src/config';
 
 jest.mock('../../../../src/config', () => ({
   ...jest.requireActual('../../../../src/config'),
@@ -187,6 +201,82 @@ describe('TurnkeyController', () => {
           userEmail: 'test@example.com',
         })).rejects.toThrow();
       });
+
+      it('should not create a sub-org when the new sub-org limit refuses', async () => {
+        config.RATE_LIMIT_ENABLED = true;
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        const consume = jest.spyOn(turnkeyNewSuborgGlobalLimiter, 'consume')
+          .mockRejectedValueOnce(new Error('store down'));
+        try {
+          await expect(controller.signIn({
+            signinMethod: SigninMethod.EMAIL,
+            userEmail: 'new-user-capped@example.com',
+            targetPublicKey: 'target-public-key',
+          })).rejects.toThrow(TurnkeyError);
+          expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        } finally {
+          consume.mockRestore();
+          config.RATE_LIMIT_ENABLED = false;
+        }
+      });
+    });
+
+    describe('while the rate-limit store is not ready', () => {
+      const client: any = ratelimitRedis.client;
+      let ready: boolean;
+
+      beforeEach(() => {
+        config.RATE_LIMIT_ENABLED = true;
+        ready = client.ready;
+        client.ready = false;
+      });
+
+      afterEach(() => {
+        client.ready = ready;
+        config.RATE_LIMIT_ENABLED = false;
+      });
+
+      it('signs in an existing user but refuses a new sub-org', async () => {
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+          activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+        } as any);
+
+        const response = await controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'test@example.com',
+          targetPublicKey: 'target-public-key',
+        });
+        expect(response.apiKeyId).toEqual('api-key-id');
+
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'new-user-store-down@example.com',
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(TurnkeyError);
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+      });
+
+      it.each(['/signin', '/uploadAddress'])(
+        '%s fails open instead of refusing',
+        async (path: string) => {
+          // As the client answers while it is not ready: it fails at once, nothing is queued.
+          const consumes = [defaultRateLimiter, turnkeyIpRateLimiter].map(
+            (limiter) => jest.spyOn(limiter, 'consume').mockRejectedValue(new Error('not ready')),
+          );
+          try {
+            // An empty body stops at validation, after the limiters.
+            await request(express().use(express.json()).use(turnkeyRouter))
+              .post(path)
+              .set('cf-connecting-ip', '203.0.113.30')
+              .send({})
+              .expect(400);
+            consumes.forEach((consume) => expect(consume).toHaveBeenCalledTimes(1));
+          } finally {
+            consumes.forEach((consume) => consume.mockRestore());
+          }
+        },
+      );
     });
 
     describe('Social signin', () => {
@@ -348,6 +438,39 @@ describe('TurnkeyController', () => {
         user?.suborg_id,
       );
     });
+  });
+});
+
+describe('isAllowedMagicLink', () => {
+  const allowed = 'https://dydx.trade/';
+
+  it.each([
+    'https://dydx.trade/?token',
+    'https://dydx.trade/portfolio?foo=bar&token',
+    'https://dydx.trade/#/trade?token',
+  ])('accepts %s', (link) => {
+    expect(isAllowedMagicLink(link, allowed)).toBe(true);
+  });
+
+  it.each([
+    'https://example.com/?token',
+    'https://user:pass@dydx.trade/?token',
+    'http://dydx.trade/?token',
+    'https://dydx.trade:8443/?token',
+    'https://dydx.trade?token',
+    'https://DYDX.trade/?token',
+    'not a url',
+  ])('rejects %s', (link) => {
+    expect(isAllowedMagicLink(link, allowed)).toBe(false);
+  });
+
+  it('enforces a configured path prefix', () => {
+    expect(isAllowedMagicLink('https://dydx.trade/app/x?token', 'https://dydx.trade/app/')).toBe(true);
+    expect(isAllowedMagicLink('https://dydx.trade/other?token', 'https://dydx.trade/app/')).toBe(false);
+  });
+
+  it('rejects everything when the allowed value is not a URL', () => {
+    expect(isAllowedMagicLink('https://dydx.trade/?token', '')).toBe(false);
   });
 });
 
