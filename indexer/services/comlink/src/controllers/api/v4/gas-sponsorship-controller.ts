@@ -79,7 +79,7 @@ class GasSponsorshipController extends Controller {
 router.post(
   '/',
   requireGasSponsorshipEnabled,
-  rateLimiterMiddleware(gasSponsorshipRateLimiter, undefined, undefined, true),
+  rateLimiterMiddleware(gasSponsorshipRateLimiter),
   ...CheckGasSponsorshipSchema,
   handleValidationErrors,
   complianceAndGeoCheck,

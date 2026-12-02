@@ -3,7 +3,6 @@ import express from 'express';
 import _ from 'lodash';
 import { RateLimiterRedis, RateLimiterRes } from 'rate-limiter-flexible';
 
-import { isRateLimitStoreReady } from '../caches/rate-limiters';
 import config from '../config';
 import { create4xxResponse } from './helpers';
 import { getIpAddr, isIndexerIp } from './utils';
@@ -43,20 +42,7 @@ export function rateLimiterMiddleware(
   postfixKey?: string,
   // Overrides the IP-based key.
   getKey?: (req: express.Request, ipAddr: string) => string,
-  // Refuse with 503 while the store is not ready or errors (READONLY, OOM). Opt-in, for routes
-  // that must not run unlimited during a Redis outage; every other route fails open.
-  refuseWhenStoreNotReady: boolean = false,
 ) {
-  const refuseStoreUnavailable = (res: express.Response, reason: 'not_ready' | 'error') => {
-    stats.increment(`${config.SERVICE_NAME}.rate_limit_store_not_ready`, 1, {
-      key_prefix: rateLimiter.keyPrefix,
-      reason,
-    });
-    return create4xxResponse(
-      res, 'Service temporarily unavailable', 503, { code: 'RATE_LIMIT_STORE_UNAVAILABLE' },
-    );
-  };
-
   return async (
     req: express.Request,
     res: express.Response,
@@ -67,10 +53,6 @@ export function rateLimiterMiddleware(
     }
 
     const ipAddr: string | undefined = getIpAddr(req);
-
-    if (refuseWhenStoreNotReady && !isRateLimitStoreReady()) {
-      return refuseStoreUnavailable(res, 'not_ready');
-    }
 
     if (ipAddr === undefined) {
       return next();
@@ -105,9 +87,6 @@ export function rateLimiterMiddleware(
           key_prefix: rateLimiter.keyPrefix,
         });
         logStoreError(rateLimiter.keyPrefix, reject);
-        if (refuseWhenStoreNotReady) {
-          return refuseStoreUnavailable(res, 'error');
-        }
       } else {
         // Response-code stats are registered after the limiters, so this is the only count of 429s.
         stats.increment(`${config.SERVICE_NAME}.rate_limited`, 1, {

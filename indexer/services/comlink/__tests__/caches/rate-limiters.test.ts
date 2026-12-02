@@ -100,19 +100,6 @@ describe('rate-limit store', () => {
       expect(next).toHaveBeenCalledTimes(1);
     });
 
-    it('refuses an opt-in route within the timeout', async () => {
-      const start: number = Date.now();
-      await rateLimiterMiddleware(defaultRateLimiter, undefined, undefined, true)(req, res, next);
-      expect(Date.now() - start).toBeLessThan(1000);
-      expect(res.status).toHaveBeenCalledWith(503);
-      expect(res.json).toHaveBeenCalledWith({
-        errors: [{ code: 'RATE_LIMIT_STORE_UNAVAILABLE', msg: 'Service temporarily unavailable' }],
-      });
-      await stalled;
-      await sleep(50);
-      expect(next).not.toHaveBeenCalled();
-    });
-
     it('refuses a new sub-org within the timeout', async () => {
       const start: number = Date.now();
       await expect(reserveNewSuborgSlot()).rejects.toThrow(TurnkeyError);
