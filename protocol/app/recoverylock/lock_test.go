@@ -15,6 +15,8 @@ import (
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/codec/address"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
+	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 	"github.com/cosmos/cosmos-sdk/x/authz"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
@@ -538,4 +540,44 @@ func TestNestedListedSigner(t *testing.T) {
 	require.False(t, involved)
 	require.NoError(t, err)
 	require.False(t, l.IsRefusal(fmt.Errorf("other")))
+}
+
+// TestCheckTxPolicyMalformedFeeGranter: a fee granter that is not a valid
+// address makes the SDK getter panic. The policy does not panic on it: a
+// transaction that involves no listed address passes, as it does without the
+// lock, and a listed signer's transaction is refused like any fee grant.
+func TestCheckTxPolicyMalformedFeeGranter(t *testing.T) {
+	l := testLock(t, 1, 4102444800, nil)
+	ctx := ctxAt(10, 1000, false)
+	txConfig := authtx.NewTxConfig(l.cdc, authtx.DefaultSignModes)
+	coins := sdk.NewCoins(sdk.NewCoin("adydx", sdkmath.NewInt(1)))
+	build := func(from, to, payer sdk.AccAddress, granter string) sdk.Tx {
+		b := txConfig.NewTxBuilder()
+		require.NoError(t, b.SetMsgs(&banktypes.MsgSend{FromAddress: str(t, from), ToAddress: str(t, to), Amount: coins}))
+		b.SetFeeAmount(coins)
+		if payer != nil {
+			b.SetFeePayer(payer)
+		}
+		raw, ok := b.(interface{ GetProtoTx() *txtypes.Tx })
+		require.True(t, ok)
+		raw.GetProtoTx().AuthInfo.Fee.Granter = granter
+		return b.GetTx()
+	}
+	const malformed = "not-an-address"
+
+	unlisted := build(other, other, nil, malformed)
+	require.Panics(t, func() { unlisted.(sdk.FeeTx).FeeGranter() }, "the SDK getter panics on this granter")
+	require.NoError(t, l.CheckTxPolicy(ctx, unlisted))
+
+	payer := testAddr(5)
+	require.NoError(t, l.CheckTxPolicy(ctx, build(wallet, recovery, payer, "")))
+	for _, granter := range []string{malformed, str(t, other)} {
+		err := l.CheckTxPolicy(ctx, build(wallet, recovery, payer, granter))
+		require.ErrorIs(t, err, ErrLocked, granter)
+		require.ErrorContains(t, err, "fee grants are not allowed", granter)
+	}
+
+	// A listed fee granter still involves the transaction.
+	err := l.CheckTxPolicy(ctx, build(other, other, nil, str(t, wallet)))
+	require.ErrorIs(t, err, ErrLocked)
 }
