@@ -1,6 +1,10 @@
 package types
 
-import "time"
+import (
+	"crypto/sha256"
+	"fmt"
+	"time"
+)
 
 // DefaultGenesis returns the default blocktime genesis state.
 func DefaultGenesis() *GenesisState {
@@ -19,6 +23,10 @@ func DefaultGenesis() *GenesisState {
 func (gs GenesisState) Validate() error {
 	if err := gs.Params.Validate(); err != nil {
 		return err
+	}
+
+	if size := len(gs.RecoveryLockActivation); size != 0 && size != sha256.Size {
+		return fmt.Errorf("recovery lock activation must be empty or %d bytes", sha256.Size)
 	}
 
 	return nil
