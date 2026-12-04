@@ -169,24 +169,31 @@ class AddressesController extends Controller {
   ): Promise<SubaccountResponseObject> {
     // TODO(IND-189): Use a transaction across all the DB queries
     const subaccountId: string = SubaccountTable.uuid(address, subaccountNumber);
+    // Look the subaccount up on its own first, so a request for a missing subaccount costs one
+    // query instead of six.
+    const subaccount: SubaccountFromDatabase | undefined = await SubaccountTable.findById(
+      subaccountId,
+    );
+
+    if (subaccount === undefined) {
+      throw new NotFoundError(
+        `No subaccount found with address ${address} and subaccountNumber ${subaccountNumber}`,
+      );
+    }
+
     const [
-      subaccount,
       perpetualPositions,
       assetPositions,
       assets,
       markets,
       latestBlock,
     ]: [
-      SubaccountFromDatabase | undefined,
       PerpetualPositionFromDatabase[],
       AssetPositionFromDatabase[],
       AssetFromDatabase[],
       MarketFromDatabase[],
       BlockFromDatabase,
     ] = await Promise.all([
-      SubaccountTable.findById(
-        subaccountId,
-      ),
       getOpenPerpetualPositionsForSubaccount(
         subaccountId,
       ),
@@ -203,12 +210,6 @@ class AddressesController extends Controller {
       ),
       BlockTable.getLatest(),
     ]);
-
-    if (subaccount === undefined) {
-      throw new NotFoundError(
-        `No subaccount found with address ${address} and subaccountNumber ${subaccountNumber}`,
-      );
-    }
 
     const {
       lastUpdatedFundingIndexMap,
