@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	v_9_10 "github.com/dydxprotocol/v4-chain/protocol/app/upgrades/v9.10"
 	v_9_8 "github.com/dydxprotocol/v4-chain/protocol/app/upgrades/v9.8"
 	v_9_9 "github.com/dydxprotocol/v4-chain/protocol/app/upgrades/v9.9"
 
@@ -17,6 +18,7 @@ var (
 	Upgrades = []upgrades.Upgrade{
 		v_9_8.Upgrade,
 		v_9_9.Upgrade,
+		v_9_10.Upgrade,
 	}
 	Forks = []upgrades.Fork{}
 )
@@ -41,6 +43,13 @@ func (app *App) setupUpgradeHandlers() {
 	app.UpgradeKeeper.SetUpgradeHandler(
 		v_9_9.UpgradeName,
 		v_9_9.CreateUpgradeHandler(app.ModuleManager, app.configurator, app.CanonicalUsdcKeeper),
+	)
+	if app.UpgradeKeeper.HasHandler(v_9_10.UpgradeName) {
+		panic(fmt.Sprintf("Cannot register duplicate upgrade handler '%s'", v_9_10.UpgradeName))
+	}
+	app.UpgradeKeeper.SetUpgradeHandler(
+		v_9_10.UpgradeName,
+		v_9_10.CreateUpgradeHandler(app.ModuleManager, app.configurator),
 	)
 }
 
