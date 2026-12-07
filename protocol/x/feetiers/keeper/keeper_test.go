@@ -746,9 +746,9 @@ func TestGetAffiliateRefereeLowestTakerFee(t *testing.T) {
 		expectedLowestTakerFee int32
 		feeTiers               types.PerpetualFeeParams
 	}{
-		"tiers are ordered by absolute volume requirement": {
+		"every tier is below the referee volume cutoff": {
 			feeTiers:               types.StandardParams(),
-			expectedLowestTakerFee: 350,
+			expectedLowestTakerFee: 250,
 		},
 	}
 
