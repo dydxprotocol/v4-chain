@@ -4779,6 +4779,307 @@ fetch(`${baseURL}/turnkey/signin`,
 This operation does not require authentication
 </aside>
 
+## InitOtp
+
+<a id="opIdInitOtp"></a>
+
+> Code samples
+
+```python
+import requests
+headers = {
+  'Content-Type': 'application/json',
+  'Accept': 'application/json'
+}
+
+# For the deployment by DYDX token holders, use
+# baseURL = 'https://indexer.dydx.trade/v4'
+baseURL = 'https://indexer.v4testnet.dydx.exchange/v4'
+
+r = requests.post(f'{baseURL}/turnkey/otp/init', headers = headers)
+
+print(r.json())
+
+```
+
+```javascript
+const inputBody = '{
+  "userEmail": "string"
+}';
+const headers = {
+  'Content-Type':'application/json',
+  'Accept':'application/json'
+};
+
+// For the deployment by DYDX token holders, use
+// const baseURL = 'https://indexer.dydx.trade/v4';
+const baseURL = 'https://indexer.v4testnet.dydx.exchange/v4';
+
+fetch(`${baseURL}/turnkey/otp/init`,
+{
+  method: 'POST',
+  body: inputBody,
+  headers: headers
+})
+.then(function(res) {
+    return res.json();
+}).then(function(body) {
+    console.log(body);
+});
+
+```
+
+`POST /turnkey/otp/init`
+
+Initiates an encrypted email OTP flow (ACTIVITY_TYPE_INIT_OTP_V3).
+Returns otpId and otpEncryptionTargetBundle for client-side HPKE encryption of the OTP code.
+
+> Body parameter
+
+```json
+{
+  "userEmail": "string"
+}
+```
+
+### Parameters
+
+|Name|In|Type|Required|Description|
+|---|---|---|---|---|
+|body|body|[TurnkeyOtpInitRequest](#schematurnkeyotpinitrequest)|true|none|
+
+> Example responses
+
+> 200 Response
+
+```json
+{
+  "otpId": "string",
+  "otpEncryptionTargetBundle": "string"
+}
+```
+
+### Responses
+
+|Status|Meaning|Description|Schema|
+|---|---|---|---|
+|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Ok|[TurnkeyOtpInitResponse](#schematurnkeyotpinitresponse)|
+
+<aside class="success">
+This operation does not require authentication
+</aside>
+
+## VerifyOtp
+
+<a id="opIdVerifyOtp"></a>
+
+> Code samples
+
+```python
+import requests
+headers = {
+  'Content-Type': 'application/json',
+  'Accept': 'application/json'
+}
+
+# For the deployment by DYDX token holders, use
+# baseURL = 'https://indexer.dydx.trade/v4'
+baseURL = 'https://indexer.v4testnet.dydx.exchange/v4'
+
+r = requests.post(f'{baseURL}/turnkey/otp/verify', headers = headers)
+
+print(r.json())
+
+```
+
+```javascript
+const inputBody = '{
+  "otpId": "string",
+  "encryptedOtpBundle": "string"
+}';
+const headers = {
+  'Content-Type':'application/json',
+  'Accept':'application/json'
+};
+
+// For the deployment by DYDX token holders, use
+// const baseURL = 'https://indexer.dydx.trade/v4';
+const baseURL = 'https://indexer.v4testnet.dydx.exchange/v4';
+
+fetch(`${baseURL}/turnkey/otp/verify`,
+{
+  method: 'POST',
+  body: inputBody,
+  headers: headers
+})
+.then(function(res) {
+    return res.json();
+}).then(function(body) {
+    console.log(body);
+});
+
+```
+
+`POST /turnkey/otp/verify`
+
+Verifies a client-encrypted OTP bundle (ACTIVITY_TYPE_VERIFY_OTP_V2).
+Returns the enclave-issued verificationToken and whether an account already exists.
+
+> Body parameter
+
+```json
+{
+  "otpId": "string",
+  "encryptedOtpBundle": "string"
+}
+```
+
+### Parameters
+
+|Name|In|Type|Required|Description|
+|---|---|---|---|---|
+|body|body|[TurnkeyOtpVerifyRequest](#schematurnkeyotpverifyrequest)|true|none|
+
+> Example responses
+
+> 200 Response
+
+```json
+{
+  "verificationToken": "string",
+  "userExists": true,
+  "email": "string"
+}
+```
+
+### Responses
+
+|Status|Meaning|Description|Schema|
+|---|---|---|---|
+|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Ok|[TurnkeyOtpVerifyResponse](#schematurnkeyotpverifyresponse)|
+
+<aside class="success">
+This operation does not require authentication
+</aside>
+
+## OtpLogin
+
+<a id="opIdOtpLogin"></a>
+
+> Code samples
+
+```python
+import requests
+headers = {
+  'Content-Type': 'application/json',
+  'Accept': 'application/json'
+}
+
+# For the deployment by DYDX token holders, use
+# baseURL = 'https://indexer.dydx.trade/v4'
+baseURL = 'https://indexer.v4testnet.dydx.exchange/v4'
+
+r = requests.post(f'{baseURL}/turnkey/otp/login', headers = headers)
+
+print(r.json())
+
+```
+
+```javascript
+const inputBody = '{
+  "verificationToken": "string",
+  "publicKey": "string",
+  "clientSignature": {
+    "scheme": "CLIENT_SIGNATURE_SCHEME_API_P256",
+    "publicKey": "string",
+    "message": "string",
+    "signature": "string"
+  },
+  "signupClientSignature": {
+    "scheme": "CLIENT_SIGNATURE_SCHEME_API_P256",
+    "publicKey": "string",
+    "message": "string",
+    "signature": "string"
+  }
+}';
+const headers = {
+  'Content-Type':'application/json',
+  'Accept':'application/json'
+};
+
+// For the deployment by DYDX token holders, use
+// const baseURL = 'https://indexer.dydx.trade/v4';
+const baseURL = 'https://indexer.v4testnet.dydx.exchange/v4';
+
+fetch(`${baseURL}/turnkey/otp/login`,
+{
+  method: 'POST',
+  body: inputBody,
+  headers: headers
+})
+.then(function(res) {
+    return res.json();
+}).then(function(body) {
+    console.log(body);
+});
+
+```
+
+`POST /turnkey/otp/login`
+
+Completes encrypted email OTP login (ACTIVITY_TYPE_OTP_LOGIN_V2), creating a new
+sub-organization first (ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V8) if the user is new.
+
+> Body parameter
+
+```json
+{
+  "verificationToken": "string",
+  "publicKey": "string",
+  "clientSignature": {
+    "scheme": "CLIENT_SIGNATURE_SCHEME_API_P256",
+    "publicKey": "string",
+    "message": "string",
+    "signature": "string"
+  },
+  "signupClientSignature": {
+    "scheme": "CLIENT_SIGNATURE_SCHEME_API_P256",
+    "publicKey": "string",
+    "message": "string",
+    "signature": "string"
+  }
+}
+```
+
+### Parameters
+
+|Name|In|Type|Required|Description|
+|---|---|---|---|---|
+|body|body|[TurnkeyOtpLoginRequest](#schematurnkeyotploginrequest)|true|none|
+
+> Example responses
+
+> 200 Response
+
+```json
+{
+  "session": "string",
+  "organizationId": "string",
+  "salt": "string",
+  "dydxAddress": "string"
+}
+```
+
+### Responses
+
+|Status|Meaning|Description|Schema|
+|---|---|---|---|
+|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Ok|[TurnkeyOtpLoginResponse](#schematurnkeyotploginresponse)|
+
+<aside class="success">
+This operation does not require authentication
+</aside>
+
 ## AppleLoginRedirect
 
 <a id="opIdAppleLoginRedirect"></a>
@@ -8260,6 +8561,206 @@ Request interface for user sign-in operations
 |» clientDataJson|string|true|none|none|
 |» credentialId|string|true|none|none|
 |magicLink|string|false|none|Optional magic link template URL for email authentication|
+
+## TurnkeyOtpInitResponse
+
+<a id="schematurnkeyotpinitresponse"></a>
+<a id="schema_TurnkeyOtpInitResponse"></a>
+<a id="tocSturnkeyotpinitresponse"></a>
+<a id="tocsturnkeyotpinitresponse"></a>
+
+```json
+{
+  "otpId": "string",
+  "otpEncryptionTargetBundle": "string"
+}
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|otpId|string|true|none|none|
+|otpEncryptionTargetBundle|string|true|none|none|
+
+## TurnkeyOtpInitRequest
+
+<a id="schematurnkeyotpinitrequest"></a>
+<a id="schema_TurnkeyOtpInitRequest"></a>
+<a id="tocSturnkeyotpinitrequest"></a>
+<a id="tocsturnkeyotpinitrequest"></a>
+
+```json
+{
+  "userEmail": "string"
+}
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|userEmail|string|true|none|User's email address to send the OTP code to|
+
+## TurnkeyOtpVerifyResponse
+
+<a id="schematurnkeyotpverifyresponse"></a>
+<a id="schema_TurnkeyOtpVerifyResponse"></a>
+<a id="tocSturnkeyotpverifyresponse"></a>
+<a id="tocsturnkeyotpverifyresponse"></a>
+
+```json
+{
+  "verificationToken": "string",
+  "userExists": true,
+  "email": "string"
+}
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|verificationToken|string|true|none|none|
+|userExists|boolean|true|none|none|
+|email|string|true|none|none|
+
+## TurnkeyOtpVerifyRequest
+
+<a id="schematurnkeyotpverifyrequest"></a>
+<a id="schema_TurnkeyOtpVerifyRequest"></a>
+<a id="tocSturnkeyotpverifyrequest"></a>
+<a id="tocsturnkeyotpverifyrequest"></a>
+
+```json
+{
+  "otpId": "string",
+  "encryptedOtpBundle": "string"
+}
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|otpId|string|true|none|OTP flow ID returned by POST /turnkey/otp/init|
+|encryptedOtpBundle|string|true|none|Client-encrypted bundle containing the OTP code and client public key|
+
+## TurnkeyOtpLoginResponse
+
+<a id="schematurnkeyotploginresponse"></a>
+<a id="schema_TurnkeyOtpLoginResponse"></a>
+<a id="tocSturnkeyotploginresponse"></a>
+<a id="tocsturnkeyotploginresponse"></a>
+
+```json
+{
+  "session": "string",
+  "organizationId": "string",
+  "salt": "string",
+  "dydxAddress": "string"
+}
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|session|string|true|none|none|
+|organizationId|string|true|none|none|
+|salt|string|true|none|none|
+|dydxAddress|string|true|none|none|
+
+## TurnkeyClientSignatureScheme
+
+<a id="schematurnkeyclientsignaturescheme"></a>
+<a id="schema_TurnkeyClientSignatureScheme"></a>
+<a id="tocSturnkeyclientsignaturescheme"></a>
+<a id="tocsturnkeyclientsignaturescheme"></a>
+
+```json
+"CLIENT_SIGNATURE_SCHEME_API_P256"
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|string|false|none|none|
+
+#### Enumerated Values
+
+|Property|Value|
+|---|---|
+|*anonymous*|CLIENT_SIGNATURE_SCHEME_API_P256|
+
+## TurnkeyClientSignature
+
+<a id="schematurnkeyclientsignature"></a>
+<a id="schema_TurnkeyClientSignature"></a>
+<a id="tocSturnkeyclientsignature"></a>
+<a id="tocsturnkeyclientsignature"></a>
+
+```json
+{
+  "scheme": "CLIENT_SIGNATURE_SCHEME_API_P256",
+  "publicKey": "string",
+  "message": "string",
+  "signature": "string"
+}
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|scheme|[TurnkeyClientSignatureScheme](#schematurnkeyclientsignaturescheme)|true|none|none|
+|publicKey|string|true|none|none|
+|message|string|true|none|none|
+|signature|string|true|none|none|
+
+## TurnkeyOtpLoginRequest
+
+<a id="schematurnkeyotploginrequest"></a>
+<a id="schema_TurnkeyOtpLoginRequest"></a>
+<a id="tocSturnkeyotploginrequest"></a>
+<a id="tocsturnkeyotploginrequest"></a>
+
+```json
+{
+  "verificationToken": "string",
+  "publicKey": "string",
+  "clientSignature": {
+    "scheme": "CLIENT_SIGNATURE_SCHEME_API_P256",
+    "publicKey": "string",
+    "message": "string",
+    "signature": "string"
+  },
+  "signupClientSignature": {
+    "scheme": "CLIENT_SIGNATURE_SCHEME_API_P256",
+    "publicKey": "string",
+    "message": "string",
+    "signature": "string"
+  }
+}
+
+```
+
+### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|verificationToken|string|true|none|Enclave-issued verification token returned by POST /turnkey/otp/verify|
+|publicKey|string|true|none|Session P-256 public key to register on the user's Turnkey session|
+|clientSignature|[TurnkeyClientSignature](#schematurnkeyclientsignature)|true|none|Signature over the login message produced by the verification-bound client key|
+|signupClientSignature|[TurnkeyClientSignature](#schematurnkeyclientsignature)|false|none|Signature over the signupV2 message produced by the verification-bound client key.<br />Required when creating a sub-organization for a new user (userExists === false).|
 
 ## AppleLoginResponse
 

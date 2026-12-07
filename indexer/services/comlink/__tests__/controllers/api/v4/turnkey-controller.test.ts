@@ -1,24 +1,32 @@
+import { createHash } from 'crypto';
+
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
 import express from 'express';
 import request from 'supertest';
-import {
-  router as turnkeyRouter,
-  TurnkeyController,
-} from '../../../../src/controllers/api/v4/turnkey-controller';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { SigninMethod } from '../../../../src/types';
-import { PolicyEngine } from '../../../../src/helpers/policy-engine';
-import { extractEmailFromOidcToken } from '../../../../src/lib/turnkey-helpers';
-import { isAllowedMagicLink } from '../../../../src/lib/utils';
-import { TurnkeyError } from '../../../../src/lib/errors';
+
 import {
   defaultRateLimiter,
   ratelimitRedis,
   turnkeyIpRateLimiter,
   turnkeyNewSuborgGlobalLimiter,
+  turnkeyOtpVerifyRateLimiter,
 } from '../../../../src/caches/rate-limiters';
 import config from '../../../../src/config';
+import { TURNKEY_EMAIL_CUSTOMIZATION } from '../../../../src/constants';
+import {
+  router as turnkeyRouter,
+  TurnkeyController,
+} from '../../../../src/controllers/api/v4/turnkey-controller';
+import { PolicyEngine } from '../../../../src/helpers/policy-engine';
+import { TurnkeyError } from '../../../../src/lib/errors';
+import {
+  extractEmailFromOidcToken,
+  parseOtpVerificationToken,
+} from '../../../../src/lib/turnkey-helpers';
+import { isAllowedMagicLink } from '../../../../src/lib/utils';
+import { SigninMethod, TurnkeyClientSignature } from '../../../../src/types';
 
 jest.mock('../../../../src/config', () => ({
   ...jest.requireActual('../../../../src/config'),
@@ -58,6 +66,9 @@ describe('TurnkeyController', () => {
     mockParentApiClient = {
       createSubOrganization: jest.fn(),
       emailAuth: jest.fn(),
+      initOtp: jest.fn(),
+      verifyOtp: jest.fn(),
+      otpLogin: jest.fn(),
       oauthLogin: jest.fn(),
       getSubOrgIds: jest.fn(),
       getUser: jest.fn(),
@@ -257,7 +268,7 @@ describe('TurnkeyController', () => {
         expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
       });
 
-      it.each(['/signin', '/uploadAddress'])(
+      it.each(['/signin', '/otp/init', '/uploadAddress'])(
         '%s fails open instead of refusing',
         async (path: string) => {
           // As the client answers while it is not ready: it fails at once, nothing is queued.
@@ -266,6 +277,25 @@ describe('TurnkeyController', () => {
           );
           try {
             // An empty body stops at validation, after the limiters.
+            await request(express().use(express.json()).use(turnkeyRouter))
+              .post(path)
+              .set('cf-connecting-ip', '203.0.113.30')
+              .send({})
+              .expect(400);
+            consumes.forEach((consume) => expect(consume).toHaveBeenCalledTimes(1));
+          } finally {
+            consumes.forEach((consume) => consume.mockRestore());
+          }
+        },
+      );
+
+      it.each(['/otp/verify', '/otp/login'])(
+        '%s fails open instead of refusing',
+        async (path: string) => {
+          const consumes = [defaultRateLimiter, turnkeyOtpVerifyRateLimiter].map(
+            (limiter) => jest.spyOn(limiter, 'consume').mockRejectedValue(new Error('not ready')),
+          );
+          try {
             await request(express().use(express.json()).use(turnkeyRouter))
               .post(path)
               .set('cf-connecting-ip', '203.0.113.30')
@@ -438,6 +468,426 @@ describe('TurnkeyController', () => {
         user?.suborg_id,
       );
     });
+  });
+
+  describe('Encrypted Email OTP endpoints', () => {
+    const verificationPublicKey = '02abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890';
+    const sessionPublicKey = '031234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+
+    const createMockVerificationToken = (overrides: Record<string, unknown> = {}): string => {
+      const header = Buffer.from(JSON.stringify({ alg: 'ES256', typ: 'JWT' })).toString(
+        'base64url',
+      );
+      const payload = Buffer.from(
+        JSON.stringify({
+          id: 'otp-token-id-1',
+          verification_type: 'OTP_TYPE_EMAIL',
+          contact: 'test@example.com',
+          organization_id: config.TURNKEY_ORGANIZATION_ID || 'parent-org-id',
+          public_key: verificationPublicKey,
+          exp: String(Date.now() + 300_000),
+          ...overrides,
+        }),
+      ).toString('base64url');
+      return `${header}.${payload}.mock-sig`;
+    };
+
+    const makeClientSignature = (
+      pubKey: string = verificationPublicKey,
+      message: string = '{"type":"USAGE_TYPE_LOGIN"}',
+    ): TurnkeyClientSignature => ({
+      scheme: 'CLIENT_SIGNATURE_SCHEME_API_P256',
+      publicKey: pubKey,
+      message,
+      signature: '3045022100abcdef',
+    });
+
+    beforeEach(() => {
+      jest.mocked(mockParentApiClient.initOtp).mockReset();
+      jest.mocked(mockParentApiClient.verifyOtp).mockReset();
+      jest.mocked(mockParentApiClient.otpLogin).mockReset();
+      jest.mocked(mockParentApiClient.createSubOrganization).mockReset();
+    });
+
+    describe('POST /otp/init', () => {
+      it('initiates email OTP on parent org with top-level appName without creating a sub-org', async () => {
+        jest.mocked(mockParentApiClient.initOtp).mockResolvedValueOnce({
+          otpId: 'otp-id-123',
+          otpEncryptionTargetBundle: 'enclave-target-bundle',
+        } as any);
+
+        const response = await controller.initOtp(
+          { userEmail: '  Test@Example.com  ' },
+          '203.0.113.42',
+        );
+
+        expect(response).toEqual({
+          otpId: 'otp-id-123',
+          otpEncryptionTargetBundle: 'enclave-target-bundle',
+        });
+        expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+        expect(mockParentApiClient.initOtp).toHaveBeenCalledWith({
+          organizationId: config.TURNKEY_ORGANIZATION_ID,
+          otpType: 'OTP_TYPE_EMAIL',
+          contact: 'test@example.com',
+          appName: TURNKEY_EMAIL_CUSTOMIZATION.APP_NAME,
+          sendFromEmailAddress: config.TURNKEY_EMAIL_SENDER_ADDRESS,
+          sendFromEmailSenderName: config.TURNKEY_EMAIL_SENDER_NAME,
+          emailCustomization: {
+            logoUrl: TURNKEY_EMAIL_CUSTOMIZATION.LOGO_URL,
+          },
+          otpLength: config.TURNKEY_OTP_LENGTH ?? 6,
+          alphanumeric: config.TURNKEY_OTP_ALPHANUMERIC ?? false,
+          userIdentifier: createHash('sha256').update('203.0.113.42').digest('hex'),
+        });
+      });
+
+      it('passes templateId in emailCustomization when TURNKEY_OTP_EMAIL_TEMPLATE_ID is set', async () => {
+        const prevTemplateId = config.TURNKEY_OTP_EMAIL_TEMPLATE_ID;
+        config.TURNKEY_OTP_EMAIL_TEMPLATE_ID = 'tmpl-otp-1';
+        try {
+          jest.mocked(mockParentApiClient.initOtp).mockResolvedValueOnce({
+            activity: {
+              result: {
+                initOtpResultV2: {
+                  otpId: 'otp-id-nested',
+                  otpEncryptionTargetBundle: 'bundle-nested',
+                },
+              },
+            },
+          } as any);
+
+          const response = await controller.initOtp({ userEmail: 'new@example.com' });
+          expect(response).toEqual({
+            otpId: 'otp-id-nested',
+            otpEncryptionTargetBundle: 'bundle-nested',
+          });
+          expect(mockParentApiClient.initOtp).toHaveBeenCalledWith(
+            expect.objectContaining({
+              emailCustomization: {
+                logoUrl: TURNKEY_EMAIL_CUSTOMIZATION.LOGO_URL,
+                templateId: 'tmpl-otp-1',
+              },
+            }),
+          );
+        } finally {
+          config.TURNKEY_OTP_EMAIL_TEMPLATE_ID = prevTemplateId;
+        }
+      });
+
+      it('rejects invalid email addresses with TurnkeyError', async () => {
+        await expect(controller.initOtp({ userEmail: 'not-an-email' })).rejects.toThrow(
+          TurnkeyError,
+        );
+        expect(mockParentApiClient.initOtp).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('POST /otp/verify', () => {
+      it('verifies encrypted bundle and reports userExists=true for existing user', async () => {
+        const token = createMockVerificationToken({ contact: 'TEST@example.com' });
+        jest.mocked(mockParentApiClient.verifyOtp).mockResolvedValueOnce({
+          verificationToken: token,
+        } as any);
+
+        const response = await controller.verifyOtp({
+          otpId: 'otp-id-123',
+          encryptedOtpBundle: 'hpke-encrypted-bundle',
+        });
+
+        expect(mockParentApiClient.verifyOtp).toHaveBeenCalledWith({
+          organizationId: config.TURNKEY_ORGANIZATION_ID,
+          otpId: 'otp-id-123',
+          encryptedOtpBundle: 'hpke-encrypted-bundle',
+        });
+        expect(response).toEqual({
+          verificationToken: token,
+          userExists: true,
+          email: 'test@example.com',
+        });
+      });
+
+      it('reports userExists=false for an unknown verified email without creating a sub-org', async () => {
+        const token = createMockVerificationToken({ contact: 'unregistered@example.com' });
+        jest.mocked(mockParentApiClient.verifyOtp).mockResolvedValueOnce({
+          verificationToken: token,
+        } as any);
+
+        const response = await controller.verifyOtp({
+          otpId: 'otp-id-456',
+          encryptedOtpBundle: 'hpke-encrypted-bundle-2',
+        });
+
+        expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+        expect(response).toEqual({
+          verificationToken: token,
+          userExists: false,
+          email: 'unregistered@example.com',
+        });
+      });
+    });
+
+    describe('POST /otp/login', () => {
+      it('logs in an existing user with OTP_LOGIN_V2 and returns session + salt + dydxAddress', async () => {
+        const token = createMockVerificationToken({ contact: 'test@example.com' });
+        const loginSignature = makeClientSignature();
+        jest.mocked(mockParentApiClient.otpLogin).mockResolvedValueOnce({
+          session: 'session-jwt-existing',
+        } as any);
+
+        const response = await controller.otpLogin({
+          verificationToken: token,
+          publicKey: sessionPublicKey,
+          clientSignature: loginSignature,
+        });
+
+        expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+        expect(mockParentApiClient.otpLogin).toHaveBeenCalledWith({
+          organizationId: 'test-suborg-id',
+          verificationToken: token,
+          publicKey: sessionPublicKey,
+          clientSignature: loginSignature,
+          invalidateExisting: true,
+        });
+        expect(response).toEqual({
+          session: 'session-jwt-existing',
+          organizationId: 'test-suborg-id',
+          salt: 'test-salt',
+          dydxAddress: 'dydx1234567890123456789012345678901234567890',
+        });
+      });
+
+      it('creates sub-org (V8) with verificationToken + signupClientSignature and logs in new user', async () => {
+        const token = createMockVerificationToken({ contact: 'otp-new-user@example.com' });
+        const signupSignature = makeClientSignature(
+          verificationPublicKey,
+          '{"type":"USAGE_TYPE_SIGNUP"}',
+        );
+        const loginSignature = makeClientSignature();
+
+        jest.mocked(mockParentApiClient.createSubOrganization).mockResolvedValueOnce({
+          subOrganizationId: 'otp-suborg-new',
+          rootUserIds: ['end-user-id', 'api-user-id'],
+          wallet: {
+            addresses: [
+              '0x1111111111111111111111111111111111111111',
+              'svmNewOtpAddress111111111111111111111111111',
+            ],
+          },
+        } as any);
+        jest.mocked(mockParentApiClient.otpLogin).mockResolvedValueOnce({
+          session: 'session-jwt-new',
+        } as any);
+
+        const response = await controller.otpLogin({
+          verificationToken: token,
+          publicKey: sessionPublicKey,
+          clientSignature: loginSignature,
+          signupClientSignature: signupSignature,
+        });
+
+        expect(mockParentApiClient.createSubOrganization).toHaveBeenCalledWith(
+          expect.objectContaining({
+            verificationToken: token,
+            clientSignature: signupSignature,
+            rootUsers: expect.arrayContaining([
+              expect.objectContaining({
+                userName: 'End User',
+                userEmail: 'otp-new-user@example.com',
+              }),
+            ]),
+          }),
+        );
+        expect(mockParentApiClient.otpLogin).toHaveBeenCalledWith({
+          organizationId: 'otp-suborg-new',
+          verificationToken: token,
+          publicKey: sessionPublicKey,
+          clientSignature: loginSignature,
+          invalidateExisting: true,
+        });
+
+        const storedUser = await TurnkeyUsersTable.findByEmail('otp-new-user@example.com');
+        expect(storedUser).toBeDefined();
+        expect(storedUser?.suborg_id).toEqual('otp-suborg-new');
+        expect(response).toEqual({
+          session: 'session-jwt-new',
+          organizationId: 'otp-suborg-new',
+          salt: storedUser?.salt,
+          dydxAddress: '',
+        });
+      });
+
+      it('rejects new user OTP login without signupClientSignature before reserving a sub-org slot', async () => {
+        const token = createMockVerificationToken({ contact: 'missing-signup-sig@example.com' });
+        const consume = jest.spyOn(turnkeyNewSuborgGlobalLimiter, 'consume');
+        try {
+          await expect(
+            controller.otpLogin({
+              verificationToken: token,
+              publicKey: sessionPublicKey,
+              clientSignature: makeClientSignature(),
+            }),
+          ).rejects.toThrow(TurnkeyError);
+          expect(consume).not.toHaveBeenCalled();
+          expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+        } finally {
+          consume.mockRestore();
+        }
+      });
+
+      it('rejects when clientSignature or signupClientSignature publicKey mismatches verificationToken', async () => {
+        const token = createMockVerificationToken({ contact: 'mismatch-user@example.com' });
+        const wrongKeySig = makeClientSignature('02deadbeef');
+
+        await expect(
+          controller.otpLogin({
+            verificationToken: token,
+            publicKey: sessionPublicKey,
+            clientSignature: wrongKeySig,
+          }),
+        ).rejects.toThrow('Client signature public key does not match verification token');
+
+        await expect(
+          controller.otpLogin({
+            verificationToken: token,
+            publicKey: sessionPublicKey,
+            clientSignature: makeClientSignature(),
+            signupClientSignature: wrongKeySig,
+          }),
+        ).rejects.toThrow('Signup client signature public key does not match verification token');
+      });
+
+      it('signs in an existing OTP user while Redis is down, but refuses a new sub-org', async () => {
+        const redisClient: any = ratelimitRedis.client;
+        const prevReady = redisClient.ready;
+        config.RATE_LIMIT_ENABLED = true;
+        redisClient.ready = false;
+        try {
+          const existingToken = createMockVerificationToken({ contact: 'test@example.com' });
+          jest.mocked(mockParentApiClient.otpLogin).mockResolvedValueOnce({
+            session: 'session-during-outage',
+          } as any);
+
+          const loginResp = await controller.otpLogin({
+            verificationToken: existingToken,
+            publicKey: sessionPublicKey,
+            clientSignature: makeClientSignature(),
+          });
+          expect(loginResp.session).toEqual('session-during-outage');
+
+          const newUserToken = createMockVerificationToken({
+            contact: 'blocked-during-outage@example.com',
+          });
+          await expect(
+            controller.otpLogin({
+              verificationToken: newUserToken,
+              publicKey: sessionPublicKey,
+              clientSignature: makeClientSignature(),
+              signupClientSignature: makeClientSignature(),
+            }),
+          ).rejects.toThrow(TurnkeyError);
+          expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+        } finally {
+          redisClient.ready = prevReady;
+          config.RATE_LIMIT_ENABLED = false;
+        }
+      });
+
+      it('strips unvalidated extra properties from clientSignature on POST /otp/login route', async () => {
+        const token = createMockVerificationToken({ contact: 'test@example.com' });
+        const otpLoginSpy = jest
+          .spyOn(TurnkeyController.prototype, 'otpLogin')
+          .mockResolvedValueOnce({
+            session: 'route-session',
+            organizationId: 'test-suborg-id',
+            salt: 'test-salt',
+            dydxAddress: '',
+          });
+
+        try {
+          const res = await request(express().use(express.json()).use(turnkeyRouter))
+            .post('/otp/login')
+            .send({
+              verificationToken: token,
+              publicKey: sessionPublicKey,
+              extraTopLevelField: 'ignored',
+              clientSignature: {
+                ...makeClientSignature(),
+                injectedField: 'should-be-stripped',
+              },
+            })
+            .expect(200);
+
+          expect(res.body.session).toEqual('route-session');
+          expect(otpLoginSpy).toHaveBeenCalledWith(
+            {
+              verificationToken: token,
+              publicKey: sessionPublicKey,
+              clientSignature: makeClientSignature(),
+            },
+            undefined,
+          );
+        } finally {
+          otpLoginSpy.mockRestore();
+        }
+      });
+    });
+  });
+});
+
+describe('parseOtpVerificationToken', () => {
+  const makeJwt = (payload: Record<string, unknown>): string => {
+    const header = Buffer.from(JSON.stringify({ alg: 'ES256', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${header}.${body}.sig`;
+  };
+
+  const baseClaims = () => ({
+    id: 'tok-1',
+    contact: '  Alice@Example.com ',
+    public_key: '02aabbcc',
+    organization_id: 'org-123',
+    exp: String(Date.now() + 60_000),
+  });
+
+  it('parses valid claims with millisecond string exp and normalizes email', () => {
+    const parsed = parseOtpVerificationToken(makeJwt(baseClaims()));
+    expect(parsed.id).toBe('tok-1');
+    expect(parsed.contact).toBe('alice@example.com');
+    expect(parsed.publicKey).toBe('02aabbcc');
+    expect(parsed.organizationId).toBe('org-123');
+  });
+
+  it('supports numeric second-epoch exp claims', () => {
+    const expSec = Math.floor(Date.now() / 1_000) + 120;
+    const parsed = parseOtpVerificationToken(makeJwt({ ...baseClaims(), exp: expSec }));
+    expect(parsed.expMs).toBe(expSec * 1_000);
+  });
+
+  it('rejects malformed, expired, non-email, or organization-mismatched tokens', () => {
+    expect(() => parseOtpVerificationToken('not-a-jwt')).toThrow(TurnkeyError);
+    expect(() => parseOtpVerificationToken(makeJwt({ ...baseClaims(), id: '' }))).toThrow(
+      TurnkeyError,
+    );
+    expect(() => parseOtpVerificationToken(
+      makeJwt({ ...baseClaims(), contact: '+15551234567' }),
+    )).toThrow(TurnkeyError);
+    expect(() => parseOtpVerificationToken(
+      makeJwt({ ...baseClaims(), public_key: '' }),
+    )).toThrow(TurnkeyError);
+    expect(() => parseOtpVerificationToken(
+      makeJwt({ ...baseClaims(), exp: String(Date.now() - 1_000) }),
+    )).toThrow('OTP verification token has expired');
+
+    const prevOrgId = config.TURNKEY_ORGANIZATION_ID;
+    config.TURNKEY_ORGANIZATION_ID = 'expected-parent-org';
+    try {
+      expect(() => parseOtpVerificationToken(
+        makeJwt({ ...baseClaims(), organization_id: 'other-org' }),
+      )).toThrow('OTP verification token organization mismatch');
+    } finally {
+      config.TURNKEY_ORGANIZATION_ID = prevOrgId;
+    }
   });
 });
 
