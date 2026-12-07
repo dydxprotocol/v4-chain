@@ -976,8 +976,8 @@ github.com/dvsekhvalnov/jose2go v1.7.0 h1:bnQc8+GMnidJZA8zc6lLEAb4xNrIqHwO+9Tzqv
 github.com/dvsekhvalnov/jose2go v1.7.0/go.mod h1:QsHjhyTlD/lAVqn/NSbVZmSCGeDehTB/mPZadG+mhXU=
 github.com/dydxprotocol/cometbft v0.38.6-0.20261207171257-05b15cb3529c h1:eg0+5edxTk0ugxSqiUSHwDzl7irVHQChPO+Q7tdsr5Y=
 github.com/dydxprotocol/cometbft v0.38.6-0.20261207171257-05b15cb3529c/go.mod h1:XSQX1hQbr54qaJb4/5YNNZGXkAQHHa6bi/KMcN1SQ7w=
-github.com/dydxprotocol/cosmos-sdk v0.50.6-0.20261028165009-dbf5fc6a5b03 h1:d3y8nqtqo/N9jXOCuxd/l7/wSWgPkR6FQppFPPbHiUc=
-github.com/dydxprotocol/cosmos-sdk v0.50.6-0.20261028165009-dbf5fc6a5b03/go.mod h1:sy90WxNfXAl3AcIMV+cVRf4XzTwn0LVgBIZ5yVGK/Dc=
+github.com/dydxprotocol/cosmos-sdk v0.50.6-0.20261207154647-0977fc4ea08c h1:P9kKOUYBa4xdCQ6+3rdZB/4KlQXyspoaVAIntYalh2A=
+github.com/dydxprotocol/cosmos-sdk v0.50.6-0.20261207154647-0977fc4ea08c/go.mod h1:sy90WxNfXAl3AcIMV+cVRf4XzTwn0LVgBIZ5yVGK/Dc=
 github.com/dydxprotocol/cosmos-sdk/store v1.0.3-0.20261013180346-ba9f530c41c6 h1:Ojjlw2GYi9AduiS4Yd9iGJP71BRWrTUEXn9lRsTnA5g=
 github.com/dydxprotocol/cosmos-sdk/store v1.0.3-0.20261013180346-ba9f530c41c6/go.mod h1:zMcD3hfNwd0WMTpdRUhS3QxoCoEtBXWeoKsu3iaLBbQ=
 github.com/dydxprotocol/iavl v1.1.1-0.20261028165034-c7fad16eb6fb h1:dwikOjNNREW21ojlFGaepv+RHwQNvZBGV3RQ5c6NdRo=
