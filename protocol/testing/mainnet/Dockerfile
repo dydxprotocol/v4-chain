@@ -1,6 +1,6 @@
 FROM dydxprotocol-base
 
-RUN apk add --no-cache bash jq aws-cli
+RUN apk add --no-cache bash jq aws-cli pigz
 RUN go install cosmossdk.io/tools/cosmovisor/cmd/cosmovisor@v1.5.0
 
 COPY ./testing/version/. /dydxprotocol/
