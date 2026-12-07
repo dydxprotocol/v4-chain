@@ -201,7 +201,6 @@ export class PolicyEngine {
   ) {
 
     const turnkeyAccount = await createAccount({
-      // @ts-ignore
       client: this.turnkeySenderClient,
       organizationId: suborgId,
       signWith: fromAddress,

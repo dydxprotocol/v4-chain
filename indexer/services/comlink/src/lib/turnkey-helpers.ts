@@ -1,8 +1,13 @@
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 
 import { logger, stats } from '@dydxprotocol-indexer/base';
 import { TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
-import { TurnkeyApiClient, TurnkeyApiTypes } from '@turnkey/sdk-server';
+import {
+  TurnkeyApiClient,
+  TurnkeyApiTypes,
+  v1AuthenticatorParamsV2,
+  v1OauthProviderParamsV2,
+} from '@turnkey/sdk-server';
 import { decodeJwt } from 'jose';
 import { Address, checksumAddress } from 'viem';
 
@@ -17,11 +22,26 @@ import { getSmartAccountAddress } from '../helpers/alchemy-helpers';
 import {
   CreateSuborgParams,
   GetSuborgParams,
-  TurnkeyCreateSuborgResponse,
   TurnkeyAuthResponse,
+  TurnkeyClientSignature,
+  TurnkeyCreateSuborgResponse,
+  TurnkeyOtpInitResponse,
+  TurnkeyOtpLoginResponse,
+  TurnkeyOtpVerifyResponse,
 } from '../types';
 import { TurnkeyError } from './errors';
 import { ipRateLimitKey, isIndexerIp } from './utils';
+
+const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const SECONDS_TO_MS_THRESHOLD = 1_000_000_000_000;
+
+export interface ParsedOtpVerificationToken {
+  id: string,
+  contact: string,
+  publicKey: string,
+  organizationId: string,
+  expMs: number,
+}
 
 /**
  * Helper class for Turnkey-specific operations
@@ -101,9 +121,9 @@ export class TurnkeyHelpers {
    * any funds in the user wallet.
    */
   async createSuborg(params: CreateSuborgParams): Promise<TurnkeyCreateSuborgResponse> {
-    // v1OauthProviderParams and v1AuthenticatorParamsV2 are types from @turnkey/sdk-server
+    // v1OauthProviderParamsV2 and v1AuthenticatorParamsV2 are types from @turnkey/sdk-server
     // that define the structure for OAuth providers and authenticator configurations
-    const oauthProviders: TurnkeyApiTypes['v1OauthProviderParams'][] = [];
+    const oauthProviders: v1OauthProviderParamsV2[] = [];
     if (params.oidcToken && params.providerName) {
       oauthProviders.push({
         providerName: params.providerName,
@@ -111,7 +131,7 @@ export class TurnkeyHelpers {
       });
     }
 
-    const authenticators: TurnkeyApiTypes['v1AuthenticatorParamsV2'][] = [];
+    const authenticators: v1AuthenticatorParamsV2[] = [];
     if (params.authenticatorName && params.challenge && params.attestation) {
       // serialize the attestation object.
       authenticators.push({
@@ -164,6 +184,8 @@ export class TurnkeyHelpers {
           },
         ],
       },
+      ...(params.verificationToken ? { verificationToken: params.verificationToken } : {}),
+      ...(params.clientSignature ? { clientSignature: params.clientSignature } : {}),
     });
 
     // after creating the orgs, we will need to use the api bridge sender client as
@@ -265,8 +287,11 @@ export class TurnkeyHelpers {
   }
 
   /**
-   * Performs email authentication with Turnkey.
+   * Performs legacy email credential-bundle authentication with Turnkey.
    * Creates a suborg if it doesn't already exist.
+   *
+   * @deprecated Retiring January 16, 2027 in favor of initEmailOtp -> verifyEmailOtp ->
+   * otpEmailLogin. Kept during rollout for existing web and mobile clients.
    */
   async emailSignin(
     userEmail: string,
@@ -305,6 +330,144 @@ export class TurnkeyHelpers {
       subOrgId: suborg.subOrgId,
       apiKeyId: emailAuthResponse.activity.result.emailAuthResult?.apiKeyId,
       userId: emailAuthResponse.activity.result.emailAuthResult?.userId,
+      salt: suborg.salt,
+      dydxAddress: suborg.dydxAddress || '',
+    };
+  }
+
+  /**
+   * Initiates an encrypted email OTP attempt under the parent Turnkey organization
+   * (ACTIVITY_TYPE_INIT_OTP_V3). Does not create a sub-organization before verification.
+   */
+  async initEmailOtp(
+    userEmail: string,
+    clientIp?: string,
+  ): Promise<TurnkeyOtpInitResponse> {
+    const lowerEmail = userEmail.trim().toLowerCase();
+    if (!BASIC_EMAIL_REGEX.test(lowerEmail)) {
+      throw new TurnkeyError('Must be a valid email address');
+    }
+
+    const initOtpResponse = await this.turnkeyApiClient.initOtp({
+      organizationId: config.TURNKEY_ORGANIZATION_ID,
+      otpType: 'OTP_TYPE_EMAIL',
+      contact: lowerEmail,
+      appName: TURNKEY_EMAIL_CUSTOMIZATION.APP_NAME,
+      sendFromEmailAddress: config.TURNKEY_EMAIL_SENDER_ADDRESS,
+      sendFromEmailSenderName: config.TURNKEY_EMAIL_SENDER_NAME,
+      emailCustomization: {
+        logoUrl: TURNKEY_EMAIL_CUSTOMIZATION.LOGO_URL,
+        ...(config.TURNKEY_OTP_EMAIL_TEMPLATE_ID
+          ? { templateId: config.TURNKEY_OTP_EMAIL_TEMPLATE_ID }
+          : {}),
+      },
+      otpLength: config.TURNKEY_OTP_LENGTH ?? 6,
+      alphanumeric: config.TURNKEY_OTP_ALPHANUMERIC ?? false,
+      ...(clientIp
+        ? { userIdentifier: createHash('sha256').update(clientIp).digest('hex') }
+        : {}),
+    });
+
+    const otpId = initOtpResponse.otpId ??
+      initOtpResponse.activity?.result?.initOtpResultV2?.otpId;
+    const otpEncryptionTargetBundle = initOtpResponse.otpEncryptionTargetBundle ??
+      initOtpResponse.activity?.result?.initOtpResultV2?.otpEncryptionTargetBundle;
+    if (!otpId || !otpEncryptionTargetBundle) {
+      throw new TurnkeyError('Failed to initialize email OTP');
+    }
+
+    return {
+      otpId,
+      otpEncryptionTargetBundle,
+    };
+  }
+
+  /**
+   * Verifies a client-encrypted OTP bundle (ACTIVITY_TYPE_VERIFY_OTP_V2) and reports whether an
+   * account already exists for the verified email address.
+   */
+  async verifyEmailOtp(
+    otpId: string,
+    encryptedOtpBundle: string,
+  ): Promise<TurnkeyOtpVerifyResponse> {
+    const verifyOtpResponse = await this.turnkeyApiClient.verifyOtp({
+      organizationId: config.TURNKEY_ORGANIZATION_ID,
+      otpId,
+      encryptedOtpBundle,
+    });
+
+    const verificationToken = verifyOtpResponse.verificationToken ??
+      verifyOtpResponse.activity?.result?.verifyOtpResult?.verificationToken;
+    if (!verificationToken) {
+      throw new TurnkeyError('Failed to verify email OTP');
+    }
+
+    const claims = parseOtpVerificationToken(verificationToken);
+    const suborg = await this.getSuborg({ email: claims.contact });
+
+    return {
+      verificationToken,
+      userExists: suborg !== undefined,
+      email: claims.contact,
+    };
+  }
+
+  /**
+   * Completes encrypted email OTP sign-up (ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V8, when no
+   * sub-organization exists yet) and login (ACTIVITY_TYPE_OTP_LOGIN_V2), returning a session JWT.
+   */
+  async otpEmailLogin(params: {
+    verificationToken: string,
+    publicKey: string,
+    clientSignature: TurnkeyClientSignature,
+    signupClientSignature?: TurnkeyClientSignature,
+    clientIp?: string,
+  }): Promise<TurnkeyOtpLoginResponse> {
+    const claims = parseOtpVerificationToken(params.verificationToken);
+    const lowerEmail = claims.contact;
+
+    if (params.clientSignature.publicKey.toLowerCase() !== claims.publicKey.toLowerCase()) {
+      throw new TurnkeyError('Client signature public key does not match verification token');
+    }
+
+    let suborg: TurnkeyCreateSuborgResponse | undefined = await this.getSuborg({
+      email: lowerEmail,
+    });
+
+    if (!suborg) {
+      if (!params.signupClientSignature) {
+        throw new TurnkeyError('signupClientSignature is required for new user signup');
+      }
+      if (params.signupClientSignature.publicKey.toLowerCase() !== claims.publicKey.toLowerCase()) {
+        throw new TurnkeyError(
+          'Signup client signature public key does not match verification token',
+        );
+      }
+      suborg = await this.createSuborg({
+        email: lowerEmail,
+        verificationToken: params.verificationToken,
+        clientSignature: params.signupClientSignature,
+        clientIp: params.clientIp,
+      });
+    }
+
+    const otpLoginResponse = await this.turnkeyApiClient.otpLogin({
+      organizationId: suborg.subOrgId,
+      verificationToken: params.verificationToken,
+      publicKey: params.publicKey,
+      clientSignature: params.clientSignature,
+      invalidateExisting: true,
+    });
+
+    const session = otpLoginResponse.session ??
+      otpLoginResponse.activity?.result?.otpLoginResult?.session;
+    if (!session) {
+      throw new TurnkeyError('Failed to create session from OTP login');
+    }
+
+    return {
+      session,
+      organizationId: suborg.subOrgId,
       salt: suborg.salt,
       dydxAddress: suborg.dydxAddress || '',
     };
@@ -475,4 +638,70 @@ export function extractEmailFromOidcToken(
     });
     return undefined;
   }
+}
+
+/**
+ * Decodes and validates the structure, contact, organization, and expiry of an enclave-issued
+ * Turnkey OTP verification token JWT. Cryptographic signature verification of the token and its
+ * bound client signature is enforced by Turnkey on createSubOrganization / otpLogin.
+ */
+export function parseOtpVerificationToken(
+  verificationToken: string,
+): ParsedOtpVerificationToken {
+  let payload: Record<string, unknown>;
+  try {
+    payload = decodeJwt(verificationToken);
+  } catch (error) {
+    throw new TurnkeyError('Invalid OTP verification token');
+  }
+
+  const {
+    id,
+    contact,
+    public_key: publicKey,
+    organization_id: organizationId,
+    exp,
+  } = payload;
+
+  if (typeof id !== 'string' || id.length === 0) {
+    throw new TurnkeyError('OTP verification token missing id claim');
+  }
+  if (typeof contact !== 'string' || contact.trim().length === 0) {
+    throw new TurnkeyError('OTP verification token missing contact claim');
+  }
+  const lowerEmail = contact.trim().toLowerCase();
+  if (!BASIC_EMAIL_REGEX.test(lowerEmail)) {
+    throw new TurnkeyError('OTP verification token contact is not a valid email address');
+  }
+  if (typeof publicKey !== 'string' || publicKey.length === 0) {
+    throw new TurnkeyError('OTP verification token missing public_key claim');
+  }
+  if (typeof organizationId !== 'string' || organizationId.length === 0) {
+    throw new TurnkeyError('OTP verification token missing organization_id claim');
+  }
+  if (
+    config.TURNKEY_ORGANIZATION_ID &&
+    organizationId !== config.TURNKEY_ORGANIZATION_ID
+  ) {
+    throw new TurnkeyError('OTP verification token organization mismatch');
+  }
+  if (typeof exp !== 'string' && typeof exp !== 'number') {
+    throw new TurnkeyError('OTP verification token missing exp claim');
+  }
+  const rawExp = Number(exp);
+  if (!Number.isFinite(rawExp) || rawExp <= 0) {
+    throw new TurnkeyError('OTP verification token has invalid exp claim');
+  }
+  const expMs = rawExp < SECONDS_TO_MS_THRESHOLD ? rawExp * 1_000 : rawExp;
+  if (expMs <= Date.now()) {
+    throw new TurnkeyError('OTP verification token has expired');
+  }
+
+  return {
+    id,
+    contact: lowerEmail,
+    publicKey,
+    organizationId,
+    expMs,
+  };
 }

@@ -1,4 +1,12 @@
+import { webcrypto } from 'crypto';
+
 import fetch, { Headers, Request, Response } from 'node-fetch';
+
+// Polyfill WebCrypto for Node.js 16
+if (!globalThis.crypto) {
+  // @ts-ignore
+  globalThis.crypto = webcrypto;
+}
 
 // Polyfill Headers for Node.js 16
 if (!globalThis.fetch) {

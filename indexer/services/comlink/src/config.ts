@@ -84,10 +84,14 @@ export const configSchema = {
   RATE_LIMIT_PNL_DURATION_SECONDS: parseInteger({ default: 10 }),
   RATE_LIMIT_FUNDING_POINTS: parseInteger({ default: 100 }),
   RATE_LIMIT_FUNDING_DURATION_SECONDS: parseInteger({ default: 10 }),
-  // Turnkey sign-in and uploadAddress: each completed sign-up costs a Turnkey sub-org, an email
-  // from our domain and several signatures, so these are far tighter than the read limits.
+  // Turnkey sign-in, OTP init and uploadAddress: each completed sign-up costs a Turnkey sub-org,
+  // an email from our domain and several signatures, so these are far tighter than the read limits.
   RATE_LIMIT_TURNKEY_IP_POINTS: parseInteger({ default: 10 }),
   RATE_LIMIT_TURNKEY_IP_DURATION_SECONDS: parseInteger({ default: 600 }),
+  // Turnkey OTP verify and login: allows multiple code verification + login attempts per initiated
+  // OTP without draining the email-sending /signin and /otp/init bucket.
+  RATE_LIMIT_TURNKEY_OTP_VERIFY_POINTS: parseInteger({ default: 30 }),
+  RATE_LIMIT_TURNKEY_OTP_VERIFY_DURATION_SECONDS: parseInteger({ default: 600 }),
   RATE_LIMIT_TURNKEY_NEW_SUBORG_IP_POINTS: parseInteger({ default: 3 }),
   RATE_LIMIT_TURNKEY_NEW_SUBORG_IP_DURATION_SECONDS: parseInteger({ default: 3600 }),
   // Keep below the Create Sub Org limit Turnkey sets for the parent org.
@@ -153,6 +157,10 @@ export const configSchema = {
   SKIP_SLIPPAGE_TOLERANCE_USDC: parseInteger({ default: 100 }),
   TURNKEY_EMAIL_SENDER_ADDRESS: parseString({ default: 'notifications@mail.dydx.trade' }),
   TURNKEY_EMAIL_SENDER_NAME: parseString({ default: 'dYdX Notifications' }),
+  // Encrypted email OTP configuration (INIT_OTP_V3). Turnkey supports lengths of 6 to 9.
+  TURNKEY_OTP_LENGTH: parseInteger({ default: 6 }),
+  TURNKEY_OTP_ALPHANUMERIC: parseBoolean({ default: false }),
+  TURNKEY_OTP_EMAIL_TEMPLATE_ID: parseString({ default: '' }),
   // Alchemy auth token for the skip bridge.
   ALCHEMY_AUTH_TOKEN: parseString({ default: '' }),
   ALCHEMY_API_KEY: parseString({ default: '' }),
