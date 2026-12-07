@@ -1,9 +1,11 @@
 package keeper_test
 
 import (
+	"math/big"
 	"testing"
 
 	"github.com/dydxprotocol/v4-chain/protocol/dtypes"
+	"github.com/dydxprotocol/v4-chain/protocol/lib"
 	testapp "github.com/dydxprotocol/v4-chain/protocol/testutil/app"
 	"github.com/dydxprotocol/v4-chain/protocol/testutil/constants"
 	affiliatetypes "github.com/dydxprotocol/v4-chain/protocol/x/affiliates/types"
@@ -887,4 +889,90 @@ func TestProcessSingleMatch_AffiliateAttribution_CapWithExpiration(t *testing.T)
 	attribution := fill2.AffiliateAttributions[0]
 	require.Equal(t, statstypes.AffiliateAttribution_ROLE_TAKER, attribution.Role)
 	require.Equal(t, referrerAddr, attribution.ReferrerAddress)
+}
+
+func TestProcessSingleMatch_AffiliateRevShare_HighVolumeReferee(t *testing.T) {
+	tApp := testapp.NewTestAppBuilder(t).Build()
+	ctx := tApp.InitChain()
+	k := tApp.App.ClobKeeper
+
+	takerSubaccount := constants.Alice_Num0
+	makerSubaccount := constants.Bob_Num0
+	for _, id := range []satypes.SubaccountId{takerSubaccount, makerSubaccount} {
+		tApp.App.SubaccountsKeeper.SetSubaccount(ctx, satypes.Subaccount{
+			Id: &id,
+			AssetPositions: []*satypes.AssetPosition{
+				{
+					AssetId:  0,
+					Quantums: dtypes.NewInt(1_000_000_000_000),
+				},
+			},
+		})
+	}
+
+	feeSharePpm := uint32(400_000)
+	err := tApp.App.AffiliatesKeeper.UpdateAffiliateTiers(ctx, affiliatetypes.AffiliateTiers{
+		Tiers: []affiliatetypes.AffiliateTiers_Tier{
+			{
+				TakerFeeSharePpm: feeSharePpm,
+			},
+		},
+	})
+	require.NoError(t, err)
+	err = tApp.App.AffiliatesKeeper.RegisterAffiliate(ctx, takerSubaccount.Owner, constants.CarlAccAddress.String())
+	require.NoError(t, err)
+
+	tApp.App.StatsKeeper.SetUserStats(ctx, takerSubaccount.Owner, &statstypes.UserStats{
+		TakerNotional: 65_000_000_000_000, // $65M
+	})
+
+	takerOrder := clobtypes.Order{
+		OrderId: clobtypes.OrderId{
+			SubaccountId: takerSubaccount,
+			ClientId:     1,
+			OrderFlags:   clobtypes.OrderIdFlags_ShortTerm,
+			ClobPairId:   0,
+		},
+		Side:         clobtypes.Order_SIDE_BUY,
+		Quantums:     100_000_000,
+		Subticks:     5_000_000_000,
+		GoodTilOneof: &clobtypes.Order_GoodTilBlock{GoodTilBlock: 100},
+	}
+	makerOrder := clobtypes.Order{
+		OrderId: clobtypes.OrderId{
+			SubaccountId: makerSubaccount,
+			ClientId:     1,
+			OrderFlags:   clobtypes.OrderIdFlags_ShortTerm,
+			ClobPairId:   0,
+		},
+		Side:         clobtypes.Order_SIDE_SELL,
+		Quantums:     100_000_000,
+		Subticks:     5_000_000_000,
+		GoodTilOneof: &clobtypes.Order_GoodTilBlock{GoodTilBlock: 100},
+	}
+
+	takerFeePpm := tApp.App.FeeTiersKeeper.GetPerpetualFeePpm(ctx, takerSubaccount.Owner, true, 0, 0)
+	fillQuoteQuantums := big.NewInt(5_000_000_000) // $5,000
+	takerFee := lib.BigMulPpm(fillQuoteQuantums, lib.BigI(takerFeePpm), true)
+	expectedRevShare := lib.BigMulPpm(takerFee, lib.BigU(feeSharePpm), false)
+	require.Positive(t, expectedRevShare.Sign())
+
+	balanceBefore := tApp.App.BankKeeper.GetBalance(ctx, constants.CarlAccAddress, constants.Usdc.Denom)
+
+	success, _, _, affiliateRevShare, err := k.ProcessSingleMatch(
+		ctx,
+		&clobtypes.MatchWithOrders{
+			TakerOrder: &takerOrder,
+			MakerOrder: &makerOrder,
+			FillAmount: satypes.BaseQuantums(100_000_000),
+		},
+		map[string]bool{},
+		affiliatetypes.AffiliateParameters{},
+	)
+	require.NoError(t, err)
+	require.True(t, success)
+
+	require.Equal(t, expectedRevShare, affiliateRevShare)
+	balanceAfter := tApp.App.BankKeeper.GetBalance(ctx, constants.CarlAccAddress, constants.Usdc.Denom)
+	require.Equal(t, expectedRevShare, balanceAfter.Amount.Sub(balanceBefore.Amount).BigInt())
 }
