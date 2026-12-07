@@ -113,7 +113,8 @@ while true; do
   # line per archived file, and the latter a `\r`-delimited stream that lands in Datadog as a single
   # ~900KB line. `--no-progress` (rather than `--only-show-errors`) keeps the one-line upload
   # confirmation, which is the only per-snapshot success signal in these logs.
-  tar czf ${SNAP_PATH}/${SNAP_NAME} ${DATA_PATH}
+  # pigz compresses on every core; tar's built-in gzip uses one.
+  tar cf - ${DATA_PATH} | pigz > ${SNAP_PATH}/${SNAP_NAME}
   aws s3 cp ${SNAP_PATH}/${SNAP_NAME} s3://${s3_snapshot_bucket}/ --region ap-northeast-1 --no-progress || true
   rm -rf ${SNAP_PATH}/${SNAP_NAME}
   log_this "Done creating snapshot\n---------------------------\n"
