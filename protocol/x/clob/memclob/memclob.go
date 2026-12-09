@@ -14,6 +14,7 @@ import (
 
 	"github.com/cosmos/cosmos-sdk/telemetry"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/dydxprotocol/v4-chain/protocol/indexer/off_chain_updates"
 	ocutypes "github.com/dydxprotocol/v4-chain/protocol/indexer/off_chain_updates/types"
 	indexershared "github.com/dydxprotocol/v4-chain/protocol/indexer/shared"
@@ -540,6 +541,20 @@ func (m *MemClobPriceTimePriority) PlaceOrder(
 		return 0, 0, offchainUpdates, err
 	}
 
+	// Bound intra-block CheckTx growth of the operations queue: once queued operations reach
+	// MaxCheckTxOperationsBytes, reject additional crossing non-reduce-only short-term orders so
+	// sustained backlog spam cannot inflate the queue unboundedly between commits.
+	if order.IsShortTermOrder() &&
+		!order.IsReduceOnly() &&
+		orderbook.takerCrossesBook(&order) &&
+		m.operationsToPropose.EstimatedOperationsBytes() >= types.MaxCheckTxOperationsBytes {
+		return 0, 0, offchainUpdates, errorsmod.Wrapf(
+			sdkerrors.ErrMempoolIsFull,
+			"operations queue byte budget (%d) exceeded for crossing short-term order",
+			types.MaxCheckTxOperationsBytes,
+		)
+	}
+
 	if m.generateOffchainUpdates {
 		// Send an order place message.
 		// For replacement orders, if the price of the existing order is different from the new order,
@@ -984,6 +999,20 @@ func (m *MemClobPriceTimePriority) ReplayOperations(
 		}
 	}()
 
+	// Compute the replay byte budget from consensus block max_bytes when available, capped at
+	// MaxReplayOperationsBytes, so liquidations, deleveraging, and withdrawal gating always have
+	// reserved headroom after ReplayOperations.
+	replayBudget := types.MaxReplayOperationsBytes
+	if blockParams := ctx.ConsensusParams().Block; blockParams != nil && blockParams.MaxBytes > 0 {
+		dynamicBudget := int(blockParams.MaxBytes) / 4
+		if dynamicBudget < types.MaxMatchGroupBytes {
+			dynamicBudget = types.MaxMatchGroupBytes
+		}
+		if dynamicBudget < replayBudget {
+			replayBudget = dynamicBudget
+		}
+	}
+
 	placedPreexistingStatefulOrderIds := make(map[types.OrderId]struct{})
 	placedOrderRemovalOrderIds := make(map[types.OrderId]struct{})
 	// Iterate over all provided operations.
@@ -995,6 +1024,23 @@ func (m *MemClobPriceTimePriority) ReplayOperations(
 
 			// Skip post-only orders if postOnlyFilter is false or non-post-only orders if postOnlyFilter is true.
 			if postOnlyFilter != order.IsPostOnlyOrder() {
+				continue
+			}
+
+			// Past the replay byte budget, skip only remaining non-post-only short-term orders
+			// (never PreexistingStatefulOrder or OrderRemoval) and notify the indexer so skipped
+			// short-term orders do not linger as phantom orders.
+			if !postOnlyFilter && m.operationsToPropose.EstimatedOperationsBytes() >= replayBudget {
+				if m.generateOffchainUpdates {
+					if message, success := off_chain_updates.CreateOrderRemoveMessageWithReason(
+						ctx,
+						order.OrderId,
+						indexersharedtypes.OrderRemovalReason_ORDER_REMOVAL_REASON_INTERNAL_ERROR,
+						ocutypes.OrderRemoveV1_ORDER_REMOVAL_STATUS_BEST_EFFORT_CANCELED,
+					); success {
+						existingOffchainUpdates.AddRemoveMessage(order.OrderId, message)
+					}
+				}
 				continue
 			}
 
@@ -1658,6 +1704,22 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 	var takerOrderHashWasSet bool
 	var bigTotalMatchedAmount *big.Int = big.NewInt(0)
 
+	// Track the estimated encoded bytes this match group will add to the operations queue so a
+	// single sweep of many makers cannot exceed the block operations budget. Liquidations use a
+	// smaller cap so a padded dust wall cannot make a liquidation unfittable; partial liquidations
+	// continue cleanly on the next block without triggering deleveraging.
+	maxGroupBytes := types.MaxMatchGroupBytes
+	if takerIsLiquidation {
+		maxGroupBytes = types.MaxLiquidationMatchGroupBytes
+	}
+	matchGroupBytes := 128
+	if !takerIsLiquidation {
+		takerOrder := newTakerOrder.MustGetOrder()
+		if takerOrder.IsShortTermOrder() && !m.operationsToPropose.IsOrderPlacementInOperationsQueue(takerOrder) {
+			matchGroupBytes += len(ctx.TxBytes()) + 12
+		}
+	}
+
 	// Begin attempting to match orders. The below loop performs the following high-level operations, in order:
 	// - Find the next best maker order if it exists. If not, stop matching.
 	// - Check if the orderbook is crossed. If not, stop matching.
@@ -1694,6 +1756,22 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 
 		// If the taker order no longer crosses the maker order, stop matching.
 		if !takerOrderCrossesMakerOrder {
+			break
+		}
+
+		// Bound single-match group size before attempting the next fill so a single taker sweep
+		// cannot construct an indivisible group larger than the block operations budget. Always
+		// allow at least one fill so individual normal orders cannot be wedged.
+		fillProbe := types.MakerFill{MakerOrderId: makerOrder.Order.OrderId, FillAmount: 1}
+		nextMakerBytes := fillProbe.Size() + 8
+		if makerOrder.Order.IsShortTermOrder() &&
+			!m.operationsToPropose.IsOrderPlacementInOperationsQueue(makerOrder.Order) {
+			if _, alreadyMatched := matchedMakerOrderIdToOrder[makerOrder.Order.OrderId]; !alreadyMatched {
+				nextMakerBytes += len(m.operationsToPropose.MustGetShortTermOrderTxBytes(makerOrder.Order)) + 12
+			}
+		}
+		if len(newMakerFills) > 0 && matchGroupBytes+nextMakerBytes > maxGroupBytes {
+			takerOrderStatus.OrderStatus = types.InternalError
 			break
 		}
 
@@ -1966,6 +2044,7 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 			MakerOrderId: makerOrderId,
 			FillAmount:   matchedAmount.ToUint64(),
 		})
+		matchGroupBytes += nextMakerBytes
 
 		// 4.
 		if newTakerOrder.IsReduceOnly() && takerRemainingSize > 0 {

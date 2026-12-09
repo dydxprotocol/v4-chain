@@ -1161,3 +1161,29 @@ func TestGetOperationsToPropose_Success(t *testing.T) {
 		})
 	}
 }
+
+func TestOperationsToPropose_ZeroFillDeleveragingPrependedAndBytesTracked(t *testing.T) {
+	otp := types.NewOperationsToPropose()
+	require.Equal(t, 0, otp.EstimatedOperationsBytes())
+
+	otp.MustAddOrderRemovalToOperationsQueue(
+		constants.LongTermOrderId_Alice_Num0_ClientId0_Clob0,
+		types.OrderRemoval_REMOVAL_REASON_UNDERCOLLATERALIZED,
+	)
+	afterRemoval := otp.EstimatedOperationsBytes()
+	require.Greater(t, afterRemoval, 0)
+
+	// Adding a zero-fill deleveraging sentinel must prepend it at index 0 ahead of existing ops.
+	otp.AddZeroFillDeleveragingToOperationsQueue(constants.Bob_Num0, 0)
+	require.Greater(t, otp.EstimatedOperationsBytes(), afterRemoval)
+
+	raw := otp.GetOperationsToPropose()
+	require.Len(t, raw, 2)
+	require.NotNil(t, raw[0].GetMatch())
+	require.NotNil(t, raw[0].GetMatch().GetMatchPerpetualDeleveraging())
+	require.Empty(t, raw[0].GetMatch().GetMatchPerpetualDeleveraging().Fills)
+	require.NotNil(t, raw[1].GetOrderRemoval())
+
+	otp.ClearOperationsQueue()
+	require.Equal(t, 0, otp.EstimatedOperationsBytes())
+}
