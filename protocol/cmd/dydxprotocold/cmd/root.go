@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,6 +43,7 @@ import (
 	dydxapp "github.com/dydxprotocol/v4-chain/protocol/app"
 	"github.com/dydxprotocol/v4-chain/protocol/app/constants"
 	protocolflags "github.com/dydxprotocol/v4-chain/protocol/app/flags"
+	"github.com/dydxprotocol/v4-chain/protocol/app/recoverylock"
 
 	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
@@ -345,6 +347,38 @@ func txCommand() *cobra.Command {
 	return cmd
 }
 
+// resolveChainID returns the chain ID the app is built with: the chain ID
+// flag when it is set, otherwise the chain ID of the genesis file. The path
+// in genesisFile is relative to homeDir unless absolute and defaults to
+// config/genesis.json.
+//
+// The recovery lock requires its production manifest only for
+// dydx-mainnet-1, so a flag that differs from the chain ID of a mainnet
+// genesis file is an error. A missing genesis file is accepted only when the
+// flag is set, and the flag is then used unchecked. Any other failure to read
+// the genesis file is an error.
+func resolveChainID(homeDir, chainID, genesisFile string) (string, error) {
+	if genesisFile == "" {
+		genesisFile = filepath.Join("config", "genesis.json")
+	}
+	if !filepath.IsAbs(genesisFile) {
+		genesisFile = filepath.Join(homeDir, genesisFile)
+	}
+	appGenesis, err := genutiltypes.AppGenesisFromFile(genesisFile)
+	switch {
+	case err != nil:
+		if chainID == "" || !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	case chainID == "":
+		chainID = appGenesis.ChainID
+	case appGenesis.ChainID == recoverylock.MainnetChainID && chainID != appGenesis.ChainID:
+		return "", fmt.Errorf(
+			"recovery lock: chain ID %q conflicts with genesis chain ID %q", chainID, appGenesis.ChainID)
+	}
+	return chainID, nil
+}
+
 // newApp initializes and returns a new app.
 func newApp(
 	logger log.Logger,
@@ -369,15 +403,13 @@ func newApp(
 	}
 
 	homeDir := cast.ToString(appOpts.Get(flags.FlagHome))
-	chainID := cast.ToString(appOpts.Get(flags.FlagChainID))
-	if chainID == "" {
-		// fallback to genesis chain-id
-		appGenesis, err := genutiltypes.AppGenesisFromFile(filepath.Join(homeDir, "config", "genesis.json"))
-		if err != nil {
-			panic(err)
-		}
-
-		chainID = appGenesis.ChainID
+	chainID, err := resolveChainID(
+		homeDir,
+		cast.ToString(appOpts.Get(flags.FlagChainID)),
+		cast.ToString(appOpts.Get("genesis_file")),
+	)
+	if err != nil {
+		panic(err)
 	}
 
 	snapshotDir := filepath.Join(cast.ToString(appOpts.Get(flags.FlagHome)), "data", "snapshots")
