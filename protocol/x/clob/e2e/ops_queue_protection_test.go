@@ -189,9 +189,19 @@ func TestE2E_DeferredSubaccountStateIsolatesCheckStateAndPreservesStatefulTracki
 	// 5. Commit block 3: MsgProposedOperations (tx 0) must succeed (Code == 0), NOT revert.
 	tApp.AdvanceToBlock(3, testapp.AdvanceToBlockOptions{
 		BlockTime: ctx.BlockTime().Add(time.Second),
-		ValidateFinalizeBlock: func(_ sdk.Context, _ abcitypes.RequestFinalizeBlock, resp abcitypes.ResponseFinalizeBlock) bool {
+		ValidateFinalizeBlock: func(
+			_ sdk.Context,
+			_ abcitypes.RequestFinalizeBlock,
+			resp abcitypes.ResponseFinalizeBlock,
+		) bool {
 			require.NotEmpty(t, resp.TxResults)
-			require.Equal(t, uint32(0), resp.TxResults[0].Code, "MsgProposedOperations unexpectedly failed: %s", resp.TxResults[0].Log)
+			require.Equal(
+				t,
+				uint32(0),
+				resp.TxResults[0].Code,
+				"MsgProposedOperations unexpectedly failed: %s",
+				resp.TxResults[0].Log,
+			)
 			return false
 		},
 	})
@@ -254,7 +264,8 @@ func TestE2E_ZeroFillGateAndLongTermOrderSurviveOverBudgetOpsQueue(t *testing.T)
 		Subticks:     4_000_000_000,
 		GoodTilOneof: &clobtypes.Order_GoodTilBlockTime{GoodTilBlockTime: uint32(ctx.BlockTime().Add(time.Hour).Unix())},
 	}
-	aliceSeq := tApp.App.AccountKeeper.GetAccount(ctx, sdk.MustAccAddressFromBech32(constants.Alice_Num0.Owner)).GetSequence()
+	aliceAddr := sdk.MustAccAddressFromBech32(constants.Alice_Num0.Owner)
+	aliceSeq := tApp.App.AccountKeeper.GetAccount(ctx, aliceAddr).GetSequence()
 	ltTx := testapp.MustMakeCheckTx(ctx, tApp.App, testapp.MustMakeCheckTxOptions{
 		AccAddressForSigning:        constants.Alice_Num0.Owner,
 		AccSequenceNumberForSigning: aliceSeq,

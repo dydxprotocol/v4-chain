@@ -80,7 +80,11 @@ func TestMemClob_MatchGroupBytesCapped(t *testing.T) {
 	require.Equal(t, types.InternalError, status)
 	require.Greater(t, filled, satypes.BaseQuantums(0))
 	require.Less(t, filled, satypes.BaseQuantums(uint64(numMakers)*10))
-	require.LessOrEqual(t, mc.operationsToPropose.EstimatedOperationsBytes(), types.MaxMatchGroupBytes+types.MaxShortTermClobTxBytes)
+	require.LessOrEqual(
+		t,
+		mc.operationsToPropose.EstimatedOperationsBytes(),
+		types.MaxMatchGroupBytes+types.MaxShortTermClobTxBytes,
+	)
 
 	// Remaining asks stay resting and the taker did not rest as a crossed bid.
 	ob := mc.mustGetOrderbook(0)
