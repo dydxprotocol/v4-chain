@@ -33,14 +33,27 @@ const MaxMatchGroupBytes = 256 * 1024
 // Partial liquidations continue cleanly on subsequent blocks without escalating to deleveraging.
 const MaxLiquidationMatchGroupBytes = 64 * 1024
 
-// MaxReplayOperationsBytes caps the encoded bytes of non-post-only short-term orders replayed into
-// the operations queue during PrepareCheckState, reserving guaranteed headroom (~1.5+ MiB on a
-// 4 MiB block after the 25% "other" tx lane) for liquidations, deleveraging, and withdrawal gating.
+// MaxLiquidationMakerTxBytes is the largest Short-Term maker placement a liquidation will pull into
+// the operations queue. Larger makers stay resting, so padding a few txs to MaxShortTermClobTxBytes
+// cannot use up MaxLiquidationMatchGroupBytes in a handful of dust fills. Unpadded placements are a
+// few hundred bytes.
+const MaxLiquidationMakerTxBytes = 1024
+
+// MaxReplayOperationsBytes is the operations queue size past which PrepareCheckState stops replaying
+// Short-Term orders that would match. The last order replayed can add one more match group, and
+// stateful orders are always replayed.
 const MaxReplayOperationsBytes = 1 * 1024 * 1024
 
-// MaxCheckTxOperationsBytes caps intra-block CheckTx growth of the operations queue for crossing,
-// non-reduce-only short-term orders so an over-budget backlog cannot accumulate arbitrarily before
-// PrepareProposal encodes the queue.
+// MaxOperationsBytesAfterLiquidations is the operations queue size past which liquidations stop
+// adding more than one fill each. Replay and liquidations are queued ahead of deleveraging, so this
+// leaves the rest of the block's operations lane (about 3 MiB of a 4 MiB block) for the deleveraging
+// operations that follow them.
+const MaxOperationsBytesAfterLiquidations = 2 * 1024 * 1024
+
+// MaxCheckTxOperationsBytes is the operations queue size past which CheckTx counts, and rejects
+// unless the cap is in shadow mode, non-reduce-only Short-Term orders that would match. Operations
+// queued in CheckTx sit behind the block's liquidations and deleveraging, so this bounds the local
+// backlog and does not protect them.
 const MaxCheckTxOperationsBytes = 2 * 1024 * 1024
 
 // StatefulOrderTimeWindow represents the maximum amount of time in seconds past the current block time that a

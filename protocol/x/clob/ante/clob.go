@@ -111,6 +111,9 @@ func (cd ClobDecorator) AnteHandle(
 	// liquidations, and withdrawal-gate operations. Validate such txs on a split MultiStore that
 	// discards persistent KVStore writes (subaccount balances/leverage) while atomically persisting
 	// transient store writes (uncommitted stateful order placements/cancellations) on success.
+	// The cost is that later CheckTxs see neither side of the transfer until it commits: a further
+	// stateful order on the recipient is checked against its committed balance, and a second
+	// transfer that overdraws the sender passes CheckTx and fails in DeliverTx.
 	msgCtx := ctx
 	var deferredStore *transientPersistingMultiStore
 	if ctx.MultiStore() != nil && hasDeferredSubaccountStateMsg(msgs) {

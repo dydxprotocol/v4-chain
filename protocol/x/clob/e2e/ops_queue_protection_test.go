@@ -286,12 +286,73 @@ func TestE2E_ZeroFillGateAndLongTermOrderSurviveOverBudgetOpsQueue(t *testing.T)
 	})
 	require.NoError(t, err)
 
-	// Advance to block 4 (triggers PrepareCheckState with Carl's negative TNC) and then block 5.
+	// Queue more matches than the proposals below have room for. Whatever block 4 leaves out is replayed
+	// in PrepareCheckState ahead of the step that gates withdrawals, so the gate sentinel only survives
+	// block 5's truncation if it sits at the front of the operations queue.
+	const numPairs = 20
+	for i := uint32(0); i < numPairs; i++ {
+		for _, order := range []clobtypes.Order{
+			{
+				OrderId:      clobtypes.OrderId{SubaccountId: constants.Alice_Num0, ClientId: i},
+				Side:         clobtypes.Order_SIDE_SELL,
+				Quantums:     100_000, // 0.001 BTC
+				Subticks:     50_500_000_000,
+				GoodTilOneof: &clobtypes.Order_GoodTilBlock{GoodTilBlock: 15},
+			},
+			{
+				OrderId:      clobtypes.OrderId{SubaccountId: constants.Dave_Num1, ClientId: i},
+				Side:         clobtypes.Order_SIDE_BUY,
+				Quantums:     100_000,
+				Subticks:     50_500_000_000,
+				GoodTilOneof: &clobtypes.Order_GoodTilBlock{GoodTilBlock: 15},
+			},
+		} {
+			for _, checkTx := range testapp.MustMakeCheckTxsWithClobMsg(ctx, tApp.App, *clobtypes.NewMsgPlaceOrder(order)) {
+				require.True(t, tApp.CheckTx(checkTx).IsOK())
+			}
+		}
+	}
+
+	// Each pair is two placements and a match of roughly 700 bytes in all, so this fits a few pairs.
+	const maxTxBytes = 6_000
+	proposedOperations := func(resp abcitypes.ResponsePrepareProposal) []clobtypes.OperationRaw {
+		for _, txBytes := range resp.Txs {
+			tx, err := tApp.App.TxConfig().TxDecoder()(txBytes)
+			if err != nil || len(tx.GetMsgs()) != 1 {
+				continue
+			}
+			if msg, ok := tx.GetMsgs()[0].(*clobtypes.MsgProposedOperations); ok {
+				return msg.OperationsQueue
+			}
+		}
+		require.Fail(t, "proposal has no MsgProposedOperations")
+		return nil
+	}
+
 	ctx = tApp.AdvanceToBlock(4, testapp.AdvanceToBlockOptions{
-		BlockTime: ctx.BlockTime().Add(time.Second),
+		BlockTime:                        ctx.BlockTime().Add(time.Second),
+		RequestPrepareProposalMaxTxBytes: maxTxBytes,
+		ValidateRespPrepare: func(checkCtx sdk.Context, resp abcitypes.ResponsePrepareProposal) bool {
+			proposed := proposedOperations(resp)
+			require.NotEmpty(t, proposed)
+			require.Less(t, len(proposed), len(tApp.App.ClobKeeper.MemClob.GetOperationsRaw(checkCtx)))
+			return false
+		},
 	})
 	ctx = tApp.AdvanceToBlock(5, testapp.AdvanceToBlockOptions{
-		BlockTime: ctx.BlockTime().Add(time.Second),
+		BlockTime:                        ctx.BlockTime().Add(time.Second),
+		RequestPrepareProposalMaxTxBytes: maxTxBytes,
+		ValidateRespPrepare: func(checkCtx sdk.Context, resp abcitypes.ResponsePrepareProposal) bool {
+			proposed := proposedOperations(resp)
+			require.NotEmpty(t, proposed)
+			require.Less(t, len(proposed), len(tApp.App.ClobKeeper.MemClob.GetOperationsRaw(checkCtx)))
+
+			sentinel := proposed[0].GetMatch().GetMatchPerpetualDeleveraging()
+			require.NotNil(t, sentinel, "the proposal must start with the withdrawal gate sentinel")
+			require.Equal(t, constants.Carl_Num0, sentinel.Liquidated)
+			require.Empty(t, sentinel.Fills)
+			return false
+		},
 	})
 
 	// Verify the negative-TNC withdrawal gate was persisted in state AND Alice's long-term order is still live.
