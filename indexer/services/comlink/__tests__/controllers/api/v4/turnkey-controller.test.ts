@@ -26,6 +26,7 @@ jest.mock('../../../../src/config', () => ({
   INDEXER_INTERNAL_IPS: '127.0.0.1',
   TURNKEY_BLOCKED_EMAIL_DOMAINS: 'euploading.com',
   TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
+  TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
 }));
 
 const EMAIL_REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address';

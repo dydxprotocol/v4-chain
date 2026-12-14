@@ -160,6 +160,18 @@ export const configSchema = {
   TURNKEY_BLOCKED_EMAIL_DOMAINS: parseString({ default: 'euploading.com' }),
   // Refuse sign-ups from disposable email providers. Existing users are not affected.
   TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: parseBoolean({ default: true }),
+  // Comma-separated domains (subdomains included) that sign-ups may use although the disposable
+  // list has them. The default is alias services, which forward to a real inbox: DuckDuckGo,
+  // SimpleLogin, addy.io, Firefox Relay and Proton Pass.
+  TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: parseString({
+    default: [
+      'duck.com',
+      'simplelogin.com', 'simplelogin.co', 'slmail.me', 'aleeas.com', 'slmails.com', '8shield.net',
+      'addy.io', 'anonaddy.com', 'anonaddy.me',
+      'relay.firefox.com', 'mozmail.com',
+      'passmail.net', 'passmail.com', 'passinbox.com', 'passfwd.com',
+    ].join(','),
+  }),
   // Refuse domains that DNS says have no mail server. A lookup that fails or times out allows
   // the address.
   TURNKEY_EMAIL_MX_CHECK_ENABLED: parseBoolean({ default: true }),

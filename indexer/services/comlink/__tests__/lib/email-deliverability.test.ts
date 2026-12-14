@@ -20,6 +20,7 @@ describe('email-deliverability', () => {
   const initialConfig = {
     TURNKEY_BLOCKED_EMAIL_DOMAINS: config.TURNKEY_BLOCKED_EMAIL_DOMAINS,
     TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: config.TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS,
+    TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: config.TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS,
     TURNKEY_EMAIL_MX_CHECK_ENABLED: config.TURNKEY_EMAIL_MX_CHECK_ENABLED,
     TURNKEY_EMAIL_MX_CHECK_TIMEOUT_MS: config.TURNKEY_EMAIL_MX_CHECK_TIMEOUT_MS,
   };
@@ -107,6 +108,49 @@ describe('email-deliverability', () => {
       config.TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS = false;
 
       expect(await getEmailRejectReason('user@mailinator.com', false)).toBeUndefined();
+    });
+
+    it.each([
+      'user@duck.com',
+      'user@simplelogin.com',
+      'user@slmail.me',
+      'user@addy.io',
+      'user@name.anonaddy.com',
+      'user@mozmail.com',
+      'user@passmail.net',
+    ])('allows a sign-up from the alias service address %s by default', async (email: string) => {
+      expect(await getEmailRejectReason(email, false)).toBeUndefined();
+    });
+
+    it('refuses alias services when there are no exceptions', async () => {
+      config.TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS = '';
+
+      expect(await getEmailRejectReason('user@duck.com', false))
+        .toEqual(EmailRejectReason.DISPOSABLE_DOMAIN);
+    });
+
+    it('uses the configured exceptions', async () => {
+      config.TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS = ' Mailinator.com ';
+
+      expect(await getEmailRejectReason('user@mailinator.com', false)).toBeUndefined();
+      expect(await getEmailRejectReason('user@sub.mailinator.com', false)).toBeUndefined();
+      expect(await getEmailRejectReason('user@duck.com', false))
+        .toEqual(EmailRejectReason.DISPOSABLE_DOMAIN);
+    });
+
+    it('still refuses an exception that is also a blocked domain', async () => {
+      config.TURNKEY_BLOCKED_EMAIL_DOMAINS = 'duck.com';
+
+      expect(await getEmailRejectReason('user@duck.com', false))
+        .toEqual(EmailRejectReason.BLOCKED_DOMAIN);
+    });
+
+    it('still checks the mail server of an exception', async () => {
+      config.TURNKEY_EMAIL_MX_CHECK_ENABLED = true;
+      resolveMx.mockResolvedValue([{ exchange: '', priority: 0 }]);
+
+      expect(await getEmailRejectReason('user@duck.com', false))
+        .toEqual(EmailRejectReason.NO_MAIL_SERVER);
     });
 
     it('allows common providers', async () => {

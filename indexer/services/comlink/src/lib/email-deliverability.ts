@@ -39,11 +39,20 @@ function domainAndParents(domain: string): string[] {
   return labels.map((_label: string, i: number) => labels.slice(i).join('.'));
 }
 
-function getBlockedDomains(): string[] {
-  return config.TURNKEY_BLOCKED_EMAIL_DOMAINS
+function parseDomainList(commaSeparated: string): string[] {
+  return commaSeparated
     .split(',')
     .map((domain: string) => domain.trim().toLowerCase())
     .filter((domain: string) => domain !== '');
+}
+
+// Whether the domain is on the disposable list and not one of the configured exceptions.
+function isDisposable(candidates: string[]): boolean {
+  if (!candidates.some((candidate: string) => disposableDomains.has(candidate))) {
+    return false;
+  }
+  const exceptions: string[] = parseDomainList(config.TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS);
+  return !candidates.some((candidate: string) => exceptions.includes(candidate));
 }
 
 async function hasRecords(lookup: Promise<unknown[]>): Promise<boolean> {
@@ -122,7 +131,7 @@ export async function getEmailRejectReason(
   if (candidates.some((candidate: string) => RESERVED_DOMAINS.includes(candidate))) {
     return EmailRejectReason.RESERVED_DOMAIN;
   }
-  const blockedDomains: string[] = getBlockedDomains();
+  const blockedDomains: string[] = parseDomainList(config.TURNKEY_BLOCKED_EMAIL_DOMAINS);
   if (candidates.some((candidate: string) => blockedDomains.includes(candidate))) {
     return EmailRejectReason.BLOCKED_DOMAIN;
   }
@@ -132,7 +141,7 @@ export async function getEmailRejectReason(
   if (
     config.TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS &&
     !isExistingUser &&
-    candidates.some((candidate: string) => disposableDomains.has(candidate))
+    isDisposable(candidates)
   ) {
     return EmailRejectReason.DISPOSABLE_DOMAIN;
   }
