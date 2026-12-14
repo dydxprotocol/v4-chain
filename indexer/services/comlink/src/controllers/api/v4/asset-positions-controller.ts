@@ -67,23 +67,30 @@ class AssetPositionsController extends Controller {
     const subaccountUuid: string = SubaccountTable.uuid(address, subaccountNumber);
 
     // TODO(IND-189): Use a transaction across all the DB queries
+    // Look the subaccount up on its own first, so a request for a missing subaccount costs one
+    // query instead of five.
+    const subaccount: SubaccountFromDatabase | undefined = await SubaccountTable.findById(
+      subaccountUuid,
+    );
+
+    if (subaccount === undefined) {
+      throw new NotFoundError(
+        `No subaccount found with address ${address} and subaccountNumber ${subaccountNumber}`,
+      );
+    }
+
     const [
-      subaccount,
       assetPositions,
       perpetualPositions,
       // TODO(DEC-656): Change to a cache in Redis or local instead of querying DB.
       assets,
       latestBlock,
     ]: [
-      SubaccountFromDatabase | undefined,
       AssetPositionFromDatabase[],
       PerpetualPositionFromDatabase[],
       AssetFromDatabase[],
       BlockFromDatabase,
     ] = await Promise.all([
-      SubaccountTable.findById(
-        subaccountUuid,
-      ),
       AssetPositionTable.findAll(
         {
           subaccountId: [subaccountUuid],
@@ -103,12 +110,6 @@ class AssetPositionsController extends Controller {
       ),
       BlockTable.getLatest(),
     ]);
-
-    if (subaccount === undefined) {
-      throw new NotFoundError(
-        `No subaccount found with address ${address} and subaccountNumber ${subaccountNumber}`,
-      );
-    }
 
     const sortedAssetPositions:
     AssetPositionFromDatabase[] = filterAssetPositions(assetPositions);
