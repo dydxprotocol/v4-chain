@@ -1,10 +1,12 @@
 import {
   AssetPositionTable,
+  AssetTable,
   BlockTable,
   dbHelpers,
   FundingIndexUpdatesTable,
   PerpetualPositionTable,
   PositionSide,
+  SubaccountTable,
   testConstants,
   testMocks,
 } from '@dydxprotocol-indexer/postgres';
@@ -22,8 +24,11 @@ describe('asset-positions-controller#V4', () => {
   });
 
   describe('GET', () => {
+    // `resetMocks` turns a leftover spy into a stub returning undefined, breaking later tests.
+    const querySpies: jest.SpyInstance[] = [];
 
     afterEach(async () => {
+      querySpies.splice(0).forEach((spy) => spy.mockRestore());
       await dbHelpers.clearData();
     });
 
@@ -164,6 +169,36 @@ describe('asset-positions-controller#V4', () => {
           subaccountNumber: testConstants.defaultSubaccount.subaccountNumber,
         }],
       );
+    });
+
+    it('Get /assetPositions with non-existent subaccount returns 404', async () => {
+      await testMocks.seedData();
+      const findSubaccountSpy = jest.spyOn(SubaccountTable, 'findById');
+      const followUpQuerySpies = [
+        jest.spyOn(AssetPositionTable, 'findAll'),
+        jest.spyOn(PerpetualPositionTable, 'findAll'),
+        jest.spyOn(AssetTable, 'findAll'),
+        jest.spyOn(BlockTable, 'getLatest'),
+      ];
+      querySpies.push(findSubaccountSpy, ...followUpQuerySpies);
+
+      const response: request.Response = await sendRequest({
+        type: RequestMethod.GET,
+        path: `/v4/assetPositions?address=${testConstants.defaultAddress3}` +
+            `&subaccountNumber=${testConstants.defaultSubaccount.subaccountNumber}`,
+        expectedStatus: 404,
+      });
+
+      expect(response.body).toEqual({
+        errors: [
+          {
+            msg: `No subaccount found with address ${testConstants.defaultAddress3} and ` +
+            `subaccountNumber ${testConstants.defaultSubaccount.subaccountNumber}`,
+          },
+        ],
+      });
+      expect(findSubaccountSpy).toHaveBeenCalledTimes(1);
+      followUpQuerySpies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
     });
 
     it('Get /assetPositions/parentSubaccountNumber gets long and short asset positions across subaccounts', async () => {
