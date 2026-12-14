@@ -20,6 +20,7 @@ import {
   TurnkeyCreateSuborgResponse,
   TurnkeyAuthResponse,
 } from '../types';
+import { assertEmailDeliverable } from './email-deliverability';
 import { TurnkeyError } from './errors';
 import { ipRateLimitKey, isIndexerIp } from './utils';
 
@@ -279,6 +280,8 @@ export class TurnkeyHelpers {
     let suborg: TurnkeyCreateSuborgResponse | undefined = await this.getSuborg({
       email: lowerEmail,
     });
+    // Before the sub-org is created, so a refused address costs neither a sub-org nor an email.
+    await assertEmailDeliverable(lowerEmail, suborg !== undefined);
     if (!suborg) {
       suborg = await this.createSuborg({
         email: lowerEmail,
