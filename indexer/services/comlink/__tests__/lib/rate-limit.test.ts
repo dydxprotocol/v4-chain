@@ -1,7 +1,10 @@
+import { logger, stats } from '@dydxprotocol-indexer/base';
 import { redis } from '@dydxprotocol-indexer/redis';
 import { IncomingHttpHeaders } from 'http';
 import config from '../../src/config';
-import { getPointCost, rateLimiterMiddleware } from '../../src/lib/rate-limit';
+import {
+  clearStoreErrorLogTimes, getPointCost, rateLimiterMiddleware,
+} from '../../src/lib/rate-limit';
 import {
   ratelimitRedis,
   defaultRateLimiter,
@@ -20,8 +23,13 @@ import {
   getHistoricalPnlRateLimiter,
   getPnlRateLimiter,
   getFundingRateLimiter,
+  turnkeyIpRateLimiter,
+  turnkeyNewSuborgGlobalLimiter,
 } from '../../src/caches/rate-limiters';
+import { TurnkeyError } from '../../src/lib/errors';
+import { reserveNewSuborgSlot } from '../../src/lib/turnkey-helpers';
 import * as utils from '../../src/lib/utils';
+import { ipRateLimitKey } from '../../src/lib/utils';
 
 describe('rateLimit', () => {
   const defaultHeaders: IncomingHttpHeaders = { 'cf-connecting-ip': '0.0.0.0' };
@@ -30,8 +38,10 @@ describe('rateLimit', () => {
   let res: any;
   let next: any;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     config.RATE_LIMIT_ENABLED = true;
+    // Limiters skip the store until the client is ready, so wait for the connection.
+    await ratelimitRedis.connect();
   });
 
   beforeEach(() => {
@@ -50,6 +60,7 @@ describe('rateLimit', () => {
   afterEach(async () => {
     await redis.deleteAllAsync(ratelimitRedis.client);
     jest.restoreAllMocks();
+    clearStoreErrorLogTimes();
   });
 
   afterAll(() => {
@@ -549,6 +560,152 @@ describe('rateLimit', () => {
       expect(resetTime - currentTime).toBeGreaterThan(0);
 
       config.RATE_LIMIT_ORDERS_DURATION_SECONDS = originalDuration;
+    });
+  });
+
+  describe('ipRateLimitKey', () => {
+    it.each([
+      ['1.2.3.4', '1.2.3.4'],
+      ['::ffff:1.2.3.4', '1.2.3.4'],
+      ['::ffff:102:304', '1.2.3.4'],
+      ['2a03:4000:13:1a88:4403:f7ff:fe05:9e08', '2a03:4000:13:1a88::/64'],
+      ['2a03:4000:13:1a88::1', '2a03:4000:13:1a88::/64'],
+      ['2001:db8::1', '2001:db8:0:0::/64'],
+      ['2001:0DB8:0000:0001:0:0:0:1', '2001:db8:0:1::/64'],
+    ])('maps %s to %s', (ip, key) => {
+      expect(ipRateLimitKey(ip)).toBe(key);
+    });
+
+    it.each([
+      ['2a03:4000:13:1a88:4403:f7ff:fe05:9e08', '2a03:4000:13::/48'],
+      ['2a03:4000:13:ffff::1', '2a03:4000:13::/48'],
+      ['1.2.3.4', '1.2.3.4'],
+    ])('maps %s to %s at /48', (ip, key) => {
+      expect(ipRateLimitKey(ip, 48)).toBe(key);
+    });
+  });
+
+  describe('custom key', () => {
+    it('shares one bucket across a /64 and blocks past the limit', async () => {
+      const limit: number = config.RATE_LIMIT_TURNKEY_IP_POINTS;
+      const getKey = (_r: any, ip: string) => ipRateLimitKey(ip);
+      for (let i = 0; i < limit; i += 1) {
+        req.headers = { 'cf-connecting-ip': `2a03:4000:13:1a88::${i + 1}` };
+        await rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, getKey)(req, res, next);
+      }
+      expect(next).toHaveBeenCalledTimes(limit);
+
+      const increment = jest.spyOn(stats, 'increment');
+      req.headers = { 'cf-connecting-ip': '2a03:4000:13:1a88:ffff::1' };
+      await rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, getKey)(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(429);
+      expect(increment).toHaveBeenCalledWith(
+        `${config.SERVICE_NAME}.rate_limited`, 1, { key_prefix: turnkeyIpRateLimiter.keyPrefix },
+      );
+      expect(next).toHaveBeenCalledTimes(limit);
+    });
+  });
+
+  describe('reserveNewSuborgSlot', () => {
+    it('refuses once the global cap is used up', async () => {
+      const increment = jest.spyOn(stats, 'increment');
+      for (let i = 0; i < config.RATE_LIMIT_TURNKEY_NEW_SUBORG_GLOBAL_POINTS; i += 1) {
+        await reserveNewSuborgSlot();
+      }
+      await expect(reserveNewSuborgSlot()).rejects.toThrow(TurnkeyError);
+      expect(increment).toHaveBeenCalledWith(
+        `${config.SERVICE_NAME}.turnkey_new_suborg_rejected`, 1,
+        { reason: 'cap_reached', limit: 'global' },
+      );
+    });
+
+    it('limits new sub-orgs per caller before the global cap', async () => {
+      for (let i = 0; i < config.RATE_LIMIT_TURNKEY_NEW_SUBORG_IP_POINTS; i += 1) {
+        await reserveNewSuborgSlot(`2a03:4000:13:1a88::${i + 1}`);
+      }
+      const increment = jest.spyOn(stats, 'increment');
+      await expect(reserveNewSuborgSlot('2a03:4000:13:1a88::ff')).rejects.toThrow(TurnkeyError);
+      // Another /64 in the same /48 shares the budget.
+      await expect(reserveNewSuborgSlot('2a03:4000:13:ffff::1')).rejects.toThrow(TurnkeyError);
+      expect(increment).toHaveBeenCalledWith(
+        `${config.SERVICE_NAME}.turnkey_new_suborg_rejected`, 1,
+        { reason: 'cap_reached', limit: 'ip' },
+      );
+      await expect(reserveNewSuborgSlot('203.0.113.7')).resolves.toBeUndefined();
+    });
+
+    it('refuses at once, without touching the store, when Redis is not ready', async () => {
+      const consume = jest.spyOn(turnkeyNewSuborgGlobalLimiter, 'consume');
+      const client: any = ratelimitRedis.client;
+      const ready: boolean = client.ready;
+      client.ready = false;
+      try {
+        await expect(reserveNewSuborgSlot()).rejects.toThrow(TurnkeyError);
+        expect(consume).not.toHaveBeenCalled();
+      } finally {
+        client.ready = ready;
+      }
+    });
+
+    it('fails closed when the rate-limit store errors', async () => {
+      jest.spyOn(turnkeyNewSuborgGlobalLimiter, 'consume').mockRejectedValueOnce(new Error('redis down'));
+      await expect(reserveNewSuborgSlot()).rejects.toThrow(TurnkeyError);
+    });
+  });
+
+  describe('rate-limit store not ready', () => {
+    it('fails open on store errors', async () => {
+      jest.spyOn(defaultRateLimiter, 'consume').mockRejectedValueOnce(new Error('READONLY'));
+      req.headers = defaultHeaders;
+      await rateLimiterMiddleware(defaultRateLimiter)(req, res, next);
+      expect(res.status).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails open at once, without waiting for Redis, when the store is not ready', async () => {
+      const client: any = ratelimitRedis.client;
+      const ready: boolean = client.ready;
+      const consume = jest.spyOn(defaultRateLimiter, 'consume');
+      const increment = jest.spyOn(stats, 'increment');
+      client.ready = false;
+      req.headers = defaultHeaders;
+      try {
+        const start: number = Date.now();
+        await rateLimiterMiddleware(defaultRateLimiter)(req, res, next);
+        // Well inside the store timeout, so the answer came from the client, not the timeout.
+        expect(Date.now() - start).toBeLessThan(config.RATE_LIMIT_STORE_TIMEOUT_MS / 2);
+        expect(consume).toHaveBeenCalledTimes(1);
+        expect(increment).toHaveBeenCalledWith(
+          `${config.SERVICE_NAME}.rate_limit_store_error`, 1,
+          { key_prefix: defaultRateLimiter.keyPrefix },
+        );
+        expect(res.status).not.toHaveBeenCalled();
+        expect(next).toHaveBeenCalledTimes(1);
+      } finally {
+        client.ready = ready;
+      }
+    });
+
+    it('logs store errors once per limiter per interval and counts every one', async () => {
+      const error = jest.spyOn(logger, 'error');
+      const increment = jest.spyOn(stats, 'increment');
+      const start: number = Date.now();
+      const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+      jest.spyOn(ordersRateLimiter, 'consume').mockRejectedValue(new Error('READONLY'));
+      req.headers = defaultHeaders;
+
+      await rateLimiterMiddleware(ordersRateLimiter)(req, res, next);
+      now.mockReturnValue(start + 9_999);
+      await rateLimiterMiddleware(ordersRateLimiter)(req, res, next);
+      expect(error).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(start + 10_000);
+      await rateLimiterMiddleware(ordersRateLimiter)(req, res, next);
+      expect(error).toHaveBeenCalledTimes(2);
+      expect(increment.mock.calls.filter(
+        ([stat]) => stat === `${config.SERVICE_NAME}.rate_limit_store_error`,
+      )).toHaveLength(3);
+      expect(next).toHaveBeenCalledTimes(3);
     });
   });
 

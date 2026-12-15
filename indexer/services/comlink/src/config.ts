@@ -44,6 +44,10 @@ export const configSchema = {
   RATE_LIMIT_REDIS_URL: parseString({
     default: 'redis://localhost:6382',
   }),
+  // A rate-limit store call that takes longer counts as a store error (see caches/rate-limiters.ts)
+  RATE_LIMIT_STORE_TIMEOUT_MS: parseInteger({ default: 1_000 }),
+  // Delay before reconnecting after the store's ready check fails (e.g. NOAUTH)
+  RATE_LIMIT_STORE_READY_RETRY_MS: parseInteger({ default: 5_000 }),
   // Rate limits
   RATE_LIMIT_ENABLED: parseBoolean({ default: true }),
   // IP addresses internal to the Indexer have no rate-limit
@@ -80,6 +84,15 @@ export const configSchema = {
   RATE_LIMIT_PNL_DURATION_SECONDS: parseInteger({ default: 10 }),
   RATE_LIMIT_FUNDING_POINTS: parseInteger({ default: 100 }),
   RATE_LIMIT_FUNDING_DURATION_SECONDS: parseInteger({ default: 10 }),
+  // Turnkey sign-in and uploadAddress: each completed sign-up costs a Turnkey sub-org, an email
+  // from our domain and several signatures, so these are far tighter than the read limits.
+  RATE_LIMIT_TURNKEY_IP_POINTS: parseInteger({ default: 10 }),
+  RATE_LIMIT_TURNKEY_IP_DURATION_SECONDS: parseInteger({ default: 600 }),
+  RATE_LIMIT_TURNKEY_NEW_SUBORG_IP_POINTS: parseInteger({ default: 3 }),
+  RATE_LIMIT_TURNKEY_NEW_SUBORG_IP_DURATION_SECONDS: parseInteger({ default: 3600 }),
+  // Keep below the Create Sub Org limit Turnkey sets for the parent org.
+  RATE_LIMIT_TURNKEY_NEW_SUBORG_GLOBAL_POINTS: parseInteger({ default: 30 }),
+  RATE_LIMIT_TURNKEY_NEW_SUBORG_GLOBAL_DURATION_SECONDS: parseInteger({ default: 3600 }),
 
   // Affiliates config
   VOLUME_ELIGIBILITY_THRESHOLD: parseInteger({ default: 10_000 }),
@@ -127,7 +140,8 @@ export const configSchema = {
   TURNKEY_API_SENDER_PRIVATE_KEY: parseString({ default: '' }),
   TURNKEY_API_SENDER_PUBLIC_KEY: parseString({ default: '' }),
   TURNKEY_MAGIC_LINK_TEMPLATE: parseString({ default: '' }),
-  TURNKEY_MAGIC_LINK_VALIDATION: parseString({ default: 'https://dydx.trade' }),
+  // Origin (and optional path prefix) a client-supplied magic link must have.
+  TURNKEY_MAGIC_LINK_VALIDATION: parseString({ default: 'https://dydx.trade/' }),
   TURNKEY_ORGANIZATION_ID: parseString({ default: '' }),
   SOLANA_SPONSOR_PUBLIC_KEY: parseString({ default: '' }),
   // Default slippage tolerance for Skip bridge routes, in percent units
@@ -139,6 +153,29 @@ export const configSchema = {
   SKIP_SLIPPAGE_TOLERANCE_USDC: parseInteger({ default: 100 }),
   TURNKEY_EMAIL_SENDER_ADDRESS: parseString({ default: 'notifications@mail.dydx.trade' }),
   TURNKEY_EMAIL_SENDER_NAME: parseString({ default: 'dYdX Notifications' }),
+  // Sign-in emails that bounce count against the Turnkey org, and Turnkey pauses all of its
+  // emails once too many do. These decide which addresses are refused before an email is sent.
+  // Comma-separated domains (subdomains included) refused for every address, including those of
+  // existing users, who can then no longer sign in by email.
+  TURNKEY_BLOCKED_EMAIL_DOMAINS: parseString({ default: 'euploading.com' }),
+  // Refuse sign-ups from disposable email providers. Existing users are not affected.
+  TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: parseBoolean({ default: true }),
+  // Comma-separated domains (subdomains included) that sign-ups may use although the disposable
+  // list has them. The default is alias services, which forward to a real inbox: DuckDuckGo,
+  // SimpleLogin, addy.io, Firefox Relay and Proton Pass.
+  TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: parseString({
+    default: [
+      'duck.com',
+      'simplelogin.com', 'simplelogin.co', 'slmail.me', 'aleeas.com', 'slmails.com', '8shield.net',
+      'addy.io', 'anonaddy.com', 'anonaddy.me',
+      'relay.firefox.com', 'mozmail.com',
+      'passmail.net', 'passmail.com', 'passinbox.com', 'passfwd.com',
+    ].join(','),
+  }),
+  // Refuse domains that DNS says have no mail server. A lookup that fails or times out allows
+  // the address.
+  TURNKEY_EMAIL_MX_CHECK_ENABLED: parseBoolean({ default: true }),
+  TURNKEY_EMAIL_MX_CHECK_TIMEOUT_MS: parseInteger({ default: 2_000 }),
   // Alchemy auth token for the skip bridge.
   ALCHEMY_AUTH_TOKEN: parseString({ default: '' }),
   ALCHEMY_API_KEY: parseString({ default: '' }),

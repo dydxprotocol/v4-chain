@@ -5,6 +5,8 @@ import {
   perpetualMarketRefresher,
   PerpetualPositionTable,
   AssetPositionTable,
+  AssetTable,
+  MarketTable,
   PositionSide,
   FundingIndexUpdatesTable,
   BlockTable,
@@ -74,6 +76,10 @@ describe('addresses-controller#V4', () => {
 
   const invalidAddress: string = 'invalidAddress';
   describe('/addresses/:address/subaccountNumber/:subaccountNumber', () => {
+    // `resetMocks` turns a leftover spy into a stub returning undefined, breaking later tests.
+    const querySpies: jest.SpyInstance[] = [];
+    afterEach(() => querySpies.splice(0).forEach((spy) => spy.mockRestore()));
+
     it('Get / gets subaccount', async () => {
       await PerpetualPositionTable.create(
         testConstants.defaultPerpetualPosition,
@@ -207,6 +213,16 @@ describe('addresses-controller#V4', () => {
     });
 
     it('Get / with non-existent address and subaccount number returns 404', async () => {
+      const findSubaccountSpy = jest.spyOn(SubaccountTable, 'findById');
+      const followUpQuerySpies = [
+        jest.spyOn(PerpetualPositionTable, 'findAll'),
+        jest.spyOn(AssetPositionTable, 'findAll'),
+        jest.spyOn(AssetTable, 'findAll'),
+        jest.spyOn(MarketTable, 'findAll'),
+        jest.spyOn(BlockTable, 'getLatest'),
+      ];
+      querySpies.push(findSubaccountSpy, ...followUpQuerySpies);
+
       const response: request.Response = await sendRequest({
         type: RequestMethod.GET,
         path: `/v4/addresses/${defaultAddress3}/subaccountNumber/` +
@@ -227,6 +243,8 @@ describe('addresses-controller#V4', () => {
           path: '/:address/subaccountNumber/:subaccountNumber',
           method: 'GET',
         });
+      expect(findSubaccountSpy).toHaveBeenCalledTimes(1);
+      followUpQuerySpies.forEach((spy) => expect(spy).not.toHaveBeenCalled());
     });
   });
 

@@ -1,16 +1,35 @@
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
-import { TurnkeyController } from '../../../../src/controllers/api/v4/turnkey-controller';
+import express from 'express';
+import request from 'supertest';
+import {
+  router as turnkeyRouter,
+  TurnkeyController,
+} from '../../../../src/controllers/api/v4/turnkey-controller';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { SigninMethod } from '../../../../src/types';
 import { PolicyEngine } from '../../../../src/helpers/policy-engine';
 import { extractEmailFromOidcToken } from '../../../../src/lib/turnkey-helpers';
+import { isAllowedMagicLink } from '../../../../src/lib/utils';
+import { TurnkeyError } from '../../../../src/lib/errors';
+import {
+  defaultRateLimiter,
+  ratelimitRedis,
+  turnkeyIpRateLimiter,
+  turnkeyNewSuborgGlobalLimiter,
+} from '../../../../src/caches/rate-limiters';
+import config from '../../../../src/config';
 
 jest.mock('../../../../src/config', () => ({
   ...jest.requireActual('../../../../src/config'),
   MASTER_SIGNER_PUBLIC: '0x1234567890123456789012345678901234567890',
   INDEXER_INTERNAL_IPS: '127.0.0.1',
+  TURNKEY_BLOCKED_EMAIL_DOMAINS: 'euploading.com',
+  TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
+  TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
 }));
+
+const EMAIL_REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address';
 
 describe('TurnkeyController', () => {
   let mockParentApiClient: TurnkeyApiClient;
@@ -19,7 +38,7 @@ describe('TurnkeyController', () => {
   let controller: TurnkeyController;
   const mockUser: TurnkeyUserCreateObject = {
     suborg_id: 'test-suborg-id',
-    email: 'test@example.com',
+    email: 'test@gmail.com',
     salt: 'test-salt',
     created_at: new Date().toISOString(),
     evm_address: '0x1234567890123456789012345678901234567890',
@@ -100,7 +119,7 @@ describe('TurnkeyController', () => {
 
         const response = await controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test@example.com',
+          userEmail: 'test@gmail.com',
           targetPublicKey: 'target-public-key',
         });
 
@@ -129,21 +148,21 @@ describe('TurnkeyController', () => {
           },
         } as any);
         jest.mocked(mockBridgeSenderApiClient.getUser).mockResolvedValue({
-          user: { userId: 'user-id', userEmail: 'test2@example.com', authenticators: [] },
+          user: { userId: 'user-id', userEmail: 'test2@gmail.com', authenticators: [] },
         } as any);
 
         const response = await controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test2@example.com',
+          userEmail: 'test2@gmail.com',
           targetPublicKey: 'target-public-key',
         });
 
         expect(jest.mocked(mockParentApiClient.createSubOrganization)).toHaveBeenCalled();
 
         // Verify user was created in database
-        const createdUser = await TurnkeyUsersTable.findByEmail('test2@example.com');
+        const createdUser = await TurnkeyUsersTable.findByEmail('test2@gmail.com');
         expect(createdUser).toBeDefined();
-        expect(createdUser?.email).toEqual('test2@example.com');
+        expect(createdUser?.email).toEqual('test2@gmail.com');
         expect(createdUser?.suborg_id).toEqual('test-suborg-id-2');
         expect(createdUser?.evm_address).toEqual('0x123');
         expect(createdUser?.svm_address).toEqual('svm-address');
@@ -174,7 +193,7 @@ describe('TurnkeyController', () => {
         } as any);
         const response = await controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test@example.com',
+          userEmail: 'test@gmail.com',
           targetPublicKey: 'target-public-key',
         });
 
@@ -184,9 +203,146 @@ describe('TurnkeyController', () => {
       it('should throw error when required fields are missing', async () => {
         await expect(controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test@example.com',
+          userEmail: 'test@gmail.com',
         })).rejects.toThrow();
       });
+
+      it('should not create a sub-org when the new sub-org limit refuses', async () => {
+        config.RATE_LIMIT_ENABLED = true;
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        const consume = jest.spyOn(turnkeyNewSuborgGlobalLimiter, 'consume')
+          .mockRejectedValueOnce(new Error('store down'));
+        try {
+          await expect(controller.signIn({
+            signinMethod: SigninMethod.EMAIL,
+            userEmail: 'new-user-capped@gmail.com',
+            targetPublicKey: 'target-public-key',
+          })).rejects.toThrow(TurnkeyError);
+          expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        } finally {
+          consume.mockRestore();
+          config.RATE_LIMIT_ENABLED = false;
+        }
+      });
+
+      it.each([
+        ['a reserved test domain', 'new-user@example.com'],
+        ['a blocked domain', 'new-user@euploading.com'],
+        ['a disposable domain', 'new-user@mailinator.com'],
+      ])('refuses a sign-up from %s without a sub-org or an email', async (
+        _name: string,
+        userEmail: string,
+      ) => {
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail,
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(EMAIL_REFUSED_MESSAGE);
+
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        expect(jest.mocked(mockParentApiClient.emailAuth)).not.toHaveBeenCalled();
+        expect(await TurnkeyUsersTable.findByEmail(userEmail)).toBeUndefined();
+      });
+
+      it('sends no email to an existing user on a blocked domain', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'blocked-domain-suborg-id',
+          email: 'existing-user@euploading.com',
+          evm_address: '0x2234567890123456789012345678901234567890',
+          svm_address: 'svm2234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'existing-user@euploading.com',
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(EMAIL_REFUSED_MESSAGE);
+
+        expect(jest.mocked(mockParentApiClient.emailAuth)).not.toHaveBeenCalled();
+      });
+
+      it('still signs in an existing user on a disposable domain', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'disposable-domain-suborg-id',
+          email: 'existing-user@mailinator.com',
+          evm_address: '0x3234567890123456789012345678901234567890',
+          svm_address: 'svm3234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+        jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+          activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+        } as any);
+
+        const response = await controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'existing-user@mailinator.com',
+          targetPublicKey: 'target-public-key',
+        });
+
+        expect(response.organizationId).toEqual('disposable-domain-suborg-id');
+        expect(jest.mocked(mockParentApiClient.emailAuth)).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    describe('while the rate-limit store is not ready', () => {
+      const client: any = ratelimitRedis.client;
+      let ready: boolean;
+
+      beforeEach(() => {
+        config.RATE_LIMIT_ENABLED = true;
+        ready = client.ready;
+        client.ready = false;
+      });
+
+      afterEach(() => {
+        client.ready = ready;
+        config.RATE_LIMIT_ENABLED = false;
+      });
+
+      it('signs in an existing user but refuses a new sub-org', async () => {
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+          activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+        } as any);
+
+        const response = await controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'test@gmail.com',
+          targetPublicKey: 'target-public-key',
+        });
+        expect(response.apiKeyId).toEqual('api-key-id');
+
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'new-user-store-down@gmail.com',
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(TurnkeyError);
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+      });
+
+      it.each(['/signin', '/uploadAddress'])(
+        '%s fails open instead of refusing',
+        async (path: string) => {
+          // As the client answers while it is not ready: it fails at once, nothing is queued.
+          const consumes = [defaultRateLimiter, turnkeyIpRateLimiter].map(
+            (limiter) => jest.spyOn(limiter, 'consume').mockRejectedValue(new Error('not ready')),
+          );
+          try {
+            // An empty body stops at validation, after the limiters.
+            await request(express().use(express.json()).use(turnkeyRouter))
+              .post(path)
+              .set('cf-connecting-ip', '203.0.113.30')
+              .send({})
+              .expect(400);
+            consumes.forEach((consume) => expect(consume).toHaveBeenCalledTimes(1));
+          } finally {
+            consumes.forEach((consume) => consume.mockRestore());
+          }
+        },
+      );
     });
 
     describe('Social signin', () => {
@@ -348,6 +504,39 @@ describe('TurnkeyController', () => {
         user?.suborg_id,
       );
     });
+  });
+});
+
+describe('isAllowedMagicLink', () => {
+  const allowed = 'https://dydx.trade/';
+
+  it.each([
+    'https://dydx.trade/?token',
+    'https://dydx.trade/portfolio?foo=bar&token',
+    'https://dydx.trade/#/trade?token',
+  ])('accepts %s', (link) => {
+    expect(isAllowedMagicLink(link, allowed)).toBe(true);
+  });
+
+  it.each([
+    'https://example.com/?token',
+    'https://user:pass@dydx.trade/?token',
+    'http://dydx.trade/?token',
+    'https://dydx.trade:8443/?token',
+    'https://dydx.trade?token',
+    'https://DYDX.trade/?token',
+    'not a url',
+  ])('rejects %s', (link) => {
+    expect(isAllowedMagicLink(link, allowed)).toBe(false);
+  });
+
+  it('enforces a configured path prefix', () => {
+    expect(isAllowedMagicLink('https://dydx.trade/app/x?token', 'https://dydx.trade/app/')).toBe(true);
+    expect(isAllowedMagicLink('https://dydx.trade/other?token', 'https://dydx.trade/app/')).toBe(false);
+  });
+
+  it('rejects everything when the allowed value is not a URL', () => {
+    expect(isAllowedMagicLink('https://dydx.trade/?token', '')).toBe(false);
   });
 });
 
