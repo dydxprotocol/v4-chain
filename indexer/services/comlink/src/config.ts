@@ -176,6 +176,8 @@ export const configSchema = {
   // the address.
   TURNKEY_EMAIL_MX_CHECK_ENABLED: parseBoolean({ default: true }),
   TURNKEY_EMAIL_MX_CHECK_TIMEOUT_MS: parseInteger({ default: 2_000 }),
+  // Off: no new Turnkey sub-orgs, and uploadAddress stores nothing. Existing users still sign in.
+  TURNKEY_SIGNUPS_ENABLED: parseBoolean({ default: true }),
   // Alchemy auth token for the skip bridge.
   ALCHEMY_AUTH_TOKEN: parseString({ default: '' }),
   ALCHEMY_API_KEY: parseString({ default: '' }),

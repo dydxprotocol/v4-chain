@@ -1,5 +1,7 @@
-import { stats } from '@dydxprotocol-indexer/base';
-import { TurnkeyUserFromDatabase, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
+import { logger, stats } from '@dydxprotocol-indexer/base';
+import {
+  TransferTable, TurnkeyUserFromDatabase, TurnkeyUsersTable,
+} from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient, TurnkeyApiTypes, Turnkey as TurnkeyServerSDK } from '@turnkey/sdk-server';
 import express from 'express';
 import { matchedData } from 'express-validator';
@@ -122,6 +124,12 @@ export class TurnkeyController extends Controller {
   async uploadAddress(
     @Body() body: { dydxAddress: string, signature: string },
   ): Promise<{ success: boolean }> {
+    // Answered with 200, not an error: mobile clients stop onboarding when the upload fails, and
+    // existing users without an uploaded address must still be able to sign in.
+    if (!config.TURNKEY_SIGNUPS_ENABLED) {
+      stats.increment(`${config.SERVICE_NAME}.turnkey_upload_address_skipped`, 1);
+      return { success: false };
+    }
     const { dydxAddress, signature } = body;
     if (!dydxAddress || !signature) {
       throw new TurnkeyError('dydxAddress and signature are required');
@@ -143,6 +151,19 @@ export class TurnkeyController extends Controller {
     }
     if (user.dydx_address) {
       throw new TurnkeyError('Dydx address already uploaded');
+    }
+
+    // The user's own address comes from a key created with their sub-org, so it cannot have
+    // transfers from before the sub-org. An address that has them belongs to someone else.
+    if (await TransferTable.hasTransferForAddressBefore(dydxAddress, user.created_at)) {
+      stats.increment(`${config.SERVICE_NAME}.turnkey_upload_address_rejected`, 1);
+      logger.warning({
+        at: 'TurnkeyController#uploadAddress',
+        message: 'Refused a dydx address with transfers before the sign-up',
+        suborgId: user.suborg_id,
+        dydxAddress,
+      });
+      throw new TurnkeyError('This address cannot be linked to this account');
     }
 
     // Run independent operations in parallel

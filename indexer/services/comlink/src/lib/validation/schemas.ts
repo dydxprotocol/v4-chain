@@ -426,8 +426,12 @@ const signInSchema: Record<string, ParamSchema> = {
 const uploadDydxAddressSchema: Record<string, ParamSchema> = {
   dydxAddress: {
     in: ['body'],
-    isString: true,
-    errorMessage: 'dydxAddress must be a string',
+    custom: {
+      // Bech32 also accepts all-uppercase; only the lowercase form matches stored addresses.
+      options: (address: unknown) => isValidAccountAddress(address, DYDX_ADDRESS_PREFIX) &&
+        address === (address as string).toLowerCase(),
+    },
+    errorMessage: 'dydxAddress must be a valid lowercase dydx address',
   },
   signature: {
     in: ['body'],

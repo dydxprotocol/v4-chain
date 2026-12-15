@@ -23,6 +23,7 @@ import {
   ParentSubaccountTransferQueryConfig,
   SubaccountAssetNetTransferMap,
   PaginationFromDatabase,
+  IsoString,
 } from '../types';
 
 export function uuid(
@@ -672,4 +673,33 @@ export async function getLastTransferTimeForSubaccounts(
   });
 
   return mapping;
+}
+
+/**
+ * Whether a transfer to or from any subaccount of `address` was created before `before`.
+ * Reads through the subaccount ids because `senderWalletAddress` and `recipientWalletAddress`
+ * are not indexed.
+ */
+export async function hasTransferForAddressBefore(
+  address: string,
+  before: IsoString,
+  options: Options = DEFAULT_POSTGRES_OPTIONS,
+): Promise<boolean> {
+  const result: { rows: { found: boolean }[] } = await rawQuery(
+    `SELECT
+      EXISTS (
+        SELECT 1 FROM "subaccounts" s
+        JOIN "transfers" t ON t."senderSubaccountId" = s."id"
+        WHERE s."address" = :address AND t."createdAt" < :before::timestamptz
+      ) OR EXISTS (
+        SELECT 1 FROM "subaccounts" s
+        JOIN "transfers" t ON t."recipientSubaccountId" = s."id"
+        WHERE s."address" = :address AND t."createdAt" < :before::timestamptz
+      ) AS "found";`,
+    {
+      ...options,
+      bindings: { address, before },
+    },
+  );
+  return result.rows[0].found;
 }

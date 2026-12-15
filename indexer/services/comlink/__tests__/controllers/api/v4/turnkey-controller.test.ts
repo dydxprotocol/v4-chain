@@ -1,4 +1,13 @@
-import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
+import {
+  dbHelpers,
+  testConstants,
+  testMocks,
+  TransferTable,
+  TurnkeyUserCreateObject,
+  TurnkeyUsersTable,
+} from '@dydxprotocol-indexer/postgres';
+import { logger, stats } from '@dydxprotocol-indexer/base';
+import { DateTime } from 'luxon';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
 import express from 'express';
 import request from 'supertest';
@@ -6,12 +15,15 @@ import {
   router as turnkeyRouter,
   TurnkeyController,
 } from '../../../../src/controllers/api/v4/turnkey-controller';
-import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, PrivateKeyAccount, privateKeyToAccount } from 'viem/accounts';
 import { SigninMethod } from '../../../../src/types';
 import { PolicyEngine } from '../../../../src/helpers/policy-engine';
 import { extractEmailFromOidcToken } from '../../../../src/lib/turnkey-helpers';
 import { isAllowedMagicLink } from '../../../../src/lib/utils';
 import { TurnkeyError } from '../../../../src/lib/errors';
+import * as alchemyHelpers from '../../../../src/helpers/alchemy-helpers';
+import * as emailDeliverability from '../../../../src/lib/email-deliverability';
+import { toBech32 } from '@cosmjs/encoding';
 import {
   defaultRateLimiter,
   ratelimitRedis,
@@ -58,6 +70,8 @@ describe('TurnkeyController', () => {
   };
 
   beforeAll(async () => {
+    // The config mock leaves keys it does not list undefined.
+    config.TURNKEY_SIGNUPS_ENABLED = true;
     await dbHelpers.clearData();
     await dbHelpers.migrate();
     mockParentApiClient = {
@@ -502,6 +516,185 @@ describe('TurnkeyController', () => {
       expect(user?.injective_address).toBeNull();
       expect(mockPolicyEngine.removeSelfFromRootQuorum).toHaveBeenCalledWith(
         user?.suborg_id,
+      );
+    });
+
+    describe('for an address used before the sign-up', () => {
+      const transferAt: DateTime = DateTime.utc().minus({ days: 1 });
+      let addToWebhook: jest.SpyInstance;
+      let increment: jest.SpyInstance;
+      let warning: jest.SpyInstance;
+
+      // A Turnkey user with a fresh EVM key, as created by sign-up at `createdAt`.
+      async function createUser(createdAt: DateTime): Promise<PrivateKeyAccount> {
+        const wallet: PrivateKeyAccount = privateKeyToAccount(generatePrivateKey());
+        await TurnkeyUsersTable.create({
+          suborg_id: `suborg-${wallet.address}`,
+          email: `${wallet.address.toLowerCase()}@gmail.com`,
+          salt: 'test-salt',
+          created_at: createdAt.toISO(),
+          evm_address: wallet.address,
+          svm_address: `svm-${wallet.address}`,
+        });
+        return wallet;
+      }
+
+      async function upload(
+        wallet: PrivateKeyAccount,
+        dydxAddress: string,
+      ): Promise<{ success: boolean }> {
+        return controller.uploadAddress({
+          dydxAddress,
+          signature: await wallet.signMessage({ message: dydxAddress }),
+        });
+      }
+
+      beforeAll(async () => {
+        await testMocks.seedData();
+        await TransferTable.create({
+          ...testConstants.defaultTransfer,
+          createdAt: transferAt.toISO(),
+        });
+      });
+
+      beforeEach(() => {
+        mockPolicyEngine.configurePolicy.mockClear();
+        mockPolicyEngine.removeSelfFromRootQuorum.mockClear();
+        // Keeps the accepted upload from calling the real Alchemy API.
+        addToWebhook = jest.spyOn(alchemyHelpers, 'addAddressesToAlchemyWebhook').mockResolvedValue();
+        increment = jest.spyOn(stats, 'increment');
+        warning = jest.spyOn(logger, 'warning');
+      });
+
+      afterEach(() => {
+        addToWebhook.mockRestore();
+        increment.mockRestore();
+        warning.mockRestore();
+      });
+
+      it('refuses it and changes nothing', async () => {
+        const wallet: PrivateKeyAccount = await createUser(DateTime.utc());
+
+        await expect(upload(wallet, testConstants.defaultAddress)).rejects.toThrow(
+          new TurnkeyError('This address cannot be linked to this account'),
+        );
+
+        expect(mockPolicyEngine.configurePolicy).not.toHaveBeenCalled();
+        expect(mockPolicyEngine.removeSelfFromRootQuorum).not.toHaveBeenCalled();
+        expect(addToWebhook).not.toHaveBeenCalled();
+        const user = await TurnkeyUsersTable.findByEvmAddress(wallet.address);
+        expect(user?.dydx_address).toBeNull();
+        expect(increment).toHaveBeenCalledWith(
+          expect.stringMatching(/\.turnkey_upload_address_rejected$/), 1,
+        );
+        expect(warning).toHaveBeenCalledWith(expect.objectContaining({
+          suborgId: `suborg-${wallet.address}`,
+          dydxAddress: testConstants.defaultAddress,
+        }));
+      });
+
+      it('refuses it through the route with a 400', async () => {
+        const wallet: PrivateKeyAccount = await createUser(DateTime.utc());
+        const dydxAddress: string = testConstants.defaultAddress;
+
+        const response = await request(express().use(express.json()).use(turnkeyRouter))
+          .post('/uploadAddress')
+          .send({ dydxAddress, signature: await wallet.signMessage({ message: dydxAddress }) })
+          .expect(400);
+
+        expect(response.body.errors[0].msg).toEqual('This address cannot be linked to this account');
+        expect(addToWebhook).not.toHaveBeenCalled();
+      });
+
+      it('accepts an address whose transfers all come after the sign-up', async () => {
+        const wallet: PrivateKeyAccount = await createUser(transferAt.minus({ days: 1 }));
+
+        expect(await upload(wallet, testConstants.defaultAddress)).toEqual({ success: true });
+
+        const user = await TurnkeyUsersTable.findByEvmAddress(wallet.address);
+        expect(user?.dydx_address).toEqual(testConstants.defaultAddress);
+      });
+
+      describe('with sign-ups switched off', () => {
+        beforeEach(() => {
+          config.TURNKEY_SIGNUPS_ENABLED = false;
+        });
+
+        afterEach(() => {
+          config.TURNKEY_SIGNUPS_ENABLED = true;
+        });
+
+        it('answers uploadAddress without an error and stores nothing', async () => {
+          const wallet: PrivateKeyAccount = await createUser(DateTime.utc());
+
+          expect(await upload(wallet, testConstants.defaultAddress2)).toEqual({ success: false });
+
+          expect(mockPolicyEngine.configurePolicy).not.toHaveBeenCalled();
+          expect(mockPolicyEngine.removeSelfFromRootQuorum).not.toHaveBeenCalled();
+          expect(addToWebhook).not.toHaveBeenCalled();
+          const user = await TurnkeyUsersTable.findByEvmAddress(wallet.address);
+          expect(user?.dydx_address).toBeNull();
+          expect(increment).toHaveBeenCalledWith(
+            expect.stringMatching(/\.turnkey_upload_address_skipped$/), 1,
+          );
+        });
+
+        it('signs in an existing user but refuses a new sub-org', async () => {
+          jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+          jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+            activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+          } as any);
+
+          const response = await controller.signIn({
+            signinMethod: SigninMethod.EMAIL,
+            userEmail: 'test@gmail.com',
+            targetPublicKey: 'target-public-key',
+          });
+          expect(response.apiKeyId).toEqual('api-key-id');
+
+          const assertDeliverable = jest.spyOn(emailDeliverability, 'assertEmailDeliverable');
+          try {
+            await expect(controller.signIn({
+              signinMethod: SigninMethod.EMAIL,
+              userEmail: 'new-user-signups-off@gmail.com',
+              targetPublicKey: 'target-public-key',
+            })).rejects.toThrow('Sign-up is not available');
+            expect(assertDeliverable).not.toHaveBeenCalled();
+          } finally {
+            assertDeliverable.mockRestore();
+          }
+          expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        });
+
+        it('refuses a new passkey sub-org', async () => {
+          jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+          jest.mocked(mockParentApiClient.getSubOrgIds).mockResolvedValueOnce({
+            organizationIds: [],
+          } as any);
+
+          await expect(controller.signIn({
+            signinMethod: SigninMethod.PASSKEY,
+            challenge: 'challenge',
+            attestation: { credentialId: 'new-credential-id' } as any,
+          })).rejects.toThrow('Sign-up is not available');
+          expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        });
+      });
+    });
+
+    it.each([
+      ['not a bech32 address', 'dydx1234567890123456789012345678901234567890'],
+      ['an account address in uppercase', testConstants.defaultAddress.toUpperCase()],
+      ['an address with another prefix', toBech32('inj', new Uint8Array(20))],
+      ['a dydx address of 32 bytes', toBech32('dydx', new Uint8Array(32))],
+    ])('refuses a dydxAddress that is %s', async (_name: string, dydxAddress: string) => {
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .post('/uploadAddress')
+        .send({ dydxAddress, signature: '0x00' })
+        .expect(400);
+
+      expect(JSON.stringify(response.body)).toContain(
+        'dydxAddress must be a valid lowercase dydx address',
       );
     });
   });
