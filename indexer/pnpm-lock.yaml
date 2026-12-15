@@ -519,6 +519,7 @@ importers:
       jose: 4.15.5
       lodash: ^4.17.21
       luxon: ^3.0.1
+      mailchecker: 6.0.21
       mkdirp: ^3.0.1
       nocache: ^3.0.4
       node-fetch: '2'
@@ -581,6 +582,7 @@ importers:
       jose: 4.15.5
       lodash: 4.17.21
       luxon: 3.0.1
+      mailchecker: 6.0.21
       mkdirp: 3.0.1
       nocache: 3.0.4
       node-fetch: 2.7.0
@@ -14777,6 +14779,11 @@ packages:
   /luxon/3.0.1:
     resolution: {integrity: sha512-hF3kv0e5gwHQZKz4wtm4c+inDtyc7elkanAsBq+fundaCdUBNJB1dHEGUZIM6SfSBUlbVFduPwEtNjFK8wLtcw==}
     engines: {node: '>=12'}
+    dev: false
+
+  /mailchecker/6.0.21:
+    resolution: {integrity: sha512-Zd2Lgj4RMnC0IBbbSjnF76Wbd+kkgKMRONgV9yOMKJhj6hcKIAQtj9MrmiGnT2Db+Dy6MsMQoG2HEhPk2YPuGA==}
+    engines: {node: '>=0.10'}
     dev: false
 
   /make-dir/3.1.0:
