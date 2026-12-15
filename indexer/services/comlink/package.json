@@ -67,6 +67,7 @@
     "jose": "4.15.5",
     "lodash": "^4.17.21",
     "luxon": "^3.0.1",
+    "mailchecker": "6.0.21",
     "mkdirp": "^3.0.1",
     "nocache": "^3.0.4",
     "node-fetch": "2",
