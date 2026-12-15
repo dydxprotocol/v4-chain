@@ -17,6 +17,8 @@ import {
   createdDateTime,
   createdHeight,
   defaultAsset,
+  defaultAddress,
+  defaultAddress2,
   defaultAsset2,
   defaultDeposit,
   defaultSubaccount3,
@@ -1026,6 +1028,54 @@ describe('Transfer store', () => {
       );
 
       expect(transfers.length).toEqual(0);
+    });
+  });
+
+  describe('hasTransferForAddressBefore', () => {
+    const transferAt: DateTime = DateTime.utc().minus({ days: 1 });
+
+    beforeEach(async () => {
+      await WalletTable.create({
+        address: defaultWalletAddress,
+        totalTradingRewards: '0',
+        totalVolume: '0',
+      });
+    });
+
+    it.each([
+      ['a deposit into', defaultDeposit],
+      ['a withdrawal from', defaultWithdrawal],
+    ])('finds %s a subaccount of the address', async (_name: string, transfer: TransferCreateObject) => {
+      await TransferTable.create({ ...transfer, createdAt: transferAt.toISO() });
+
+      expect(await TransferTable.hasTransferForAddressBefore(
+        defaultAddress,
+        transferAt.plus({ seconds: 1 }).toISO(),
+      )).toEqual(true);
+    });
+
+    it.each([
+      ['a deposit', defaultDeposit],
+      ['a withdrawal', defaultWithdrawal],
+    ])('ignores %s at or after the given time', async (_name: string, transfer: TransferCreateObject) => {
+      await TransferTable.create({ ...transfer, createdAt: transferAt.toISO() });
+
+      expect(await TransferTable.hasTransferForAddressBefore(
+        defaultAddress,
+        transferAt.toISO(),
+      )).toEqual(false);
+    });
+
+    it.each([
+      ['a deposit', defaultDeposit],
+      ['a withdrawal', defaultWithdrawal],
+    ])('ignores %s of other addresses', async (_name: string, transfer: TransferCreateObject) => {
+      await TransferTable.create({ ...transfer, createdAt: transferAt.toISO() });
+
+      expect(await TransferTable.hasTransferForAddressBefore(
+        defaultAddress2,
+        DateTime.utc().toISO(),
+      )).toEqual(false);
     });
   });
 });

@@ -24,6 +24,8 @@ import { assertEmailDeliverable } from './email-deliverability';
 import { TurnkeyError } from './errors';
 import { ipRateLimitKey, isIndexerIp } from './utils';
 
+const SIGNUP_UNAVAILABLE: string = 'Sign-up is not available';
+
 /**
  * Helper class for Turnkey-specific operations
  */
@@ -102,6 +104,10 @@ export class TurnkeyHelpers {
    * any funds in the user wallet.
    */
   async createSuborg(params: CreateSuborgParams): Promise<TurnkeyCreateSuborgResponse> {
+    if (!config.TURNKEY_SIGNUPS_ENABLED) {
+      throw new TurnkeyError(SIGNUP_UNAVAILABLE);
+    }
+
     // v1OauthProviderParams and v1AuthenticatorParamsV2 are types from @turnkey/sdk-server
     // that define the structure for OAuth providers and authenticator configurations
     const oauthProviders: TurnkeyApiTypes['v1OauthProviderParams'][] = [];
@@ -280,6 +286,9 @@ export class TurnkeyHelpers {
     let suborg: TurnkeyCreateSuborgResponse | undefined = await this.getSuborg({
       email: lowerEmail,
     });
+    if (!suborg && !config.TURNKEY_SIGNUPS_ENABLED) {
+      throw new TurnkeyError(SIGNUP_UNAVAILABLE);
+    }
     // Before the sub-org is created, so a refused address costs neither a sub-org nor an email.
     await assertEmailDeliverable(lowerEmail, suborg !== undefined);
     if (!suborg) {
