@@ -341,6 +341,7 @@ export class TurnkeyHelpers {
   /**
    * Initiates an encrypted email OTP attempt under the parent Turnkey organization
    * (ACTIVITY_TYPE_INIT_OTP_V3). Does not create a sub-organization before verification.
+   * Refuses addresses that cannot receive the email, as emailSignin does.
    */
   async initEmailOtp(
     userEmail: string,
@@ -350,6 +351,11 @@ export class TurnkeyHelpers {
     if (!BASIC_EMAIL_REGEX.test(lowerEmail)) {
       throw new TurnkeyError('Must be a valid email address');
     }
+    // Before the OTP is requested, so a refused address is never sent an email.
+    const suborg: TurnkeyCreateSuborgResponse | undefined = await this.getSuborg({
+      email: lowerEmail,
+    });
+    await assertEmailDeliverable(lowerEmail, suborg !== undefined);
 
     const initOtpResponse = await this.turnkeyApiClient.initOtp({
       organizationId: config.TURNKEY_ORGANIZATION_ID,

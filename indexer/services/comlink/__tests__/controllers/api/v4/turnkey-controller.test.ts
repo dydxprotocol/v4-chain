@@ -583,7 +583,7 @@ describe('TurnkeyController', () => {
         } as any);
 
         const response = await controller.initOtp(
-          { userEmail: '  Test@Example.com  ' },
+          { userEmail: '  Test@Gmail.com  ' },
           '203.0.113.42',
         );
 
@@ -595,7 +595,7 @@ describe('TurnkeyController', () => {
         expect(mockParentApiClient.initOtp).toHaveBeenCalledWith({
           organizationId: config.TURNKEY_ORGANIZATION_ID,
           otpType: 'OTP_TYPE_EMAIL',
-          contact: 'test@example.com',
+          contact: 'test@gmail.com',
           appName: TURNKEY_EMAIL_CUSTOMIZATION.APP_NAME,
           sendFromEmailAddress: config.TURNKEY_EMAIL_SENDER_ADDRESS,
           sendFromEmailSenderName: config.TURNKEY_EMAIL_SENDER_NAME,
@@ -623,7 +623,7 @@ describe('TurnkeyController', () => {
             },
           } as any);
 
-          const response = await controller.initOtp({ userEmail: 'new@example.com' });
+          const response = await controller.initOtp({ userEmail: 'new@gmail.com' });
           expect(response).toEqual({
             otpId: 'otp-id-nested',
             otpEncryptionTargetBundle: 'bundle-nested',
@@ -646,6 +646,59 @@ describe('TurnkeyController', () => {
           TurnkeyError,
         );
         expect(mockParentApiClient.initOtp).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['a reserved test domain', 'otp-new-user@example.com'],
+        ['a blocked domain', 'otp-new-user@euploading.com'],
+        ['a disposable domain', 'otp-new-user@mailinator.com'],
+      ])('refuses a sign-up from %s without requesting an OTP', async (
+        _name: string,
+        userEmail: string,
+      ) => {
+        await expect(controller.initOtp({ userEmail })).rejects.toThrow(EMAIL_REFUSED_MESSAGE);
+
+        expect(mockParentApiClient.initOtp).not.toHaveBeenCalled();
+        expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+      });
+
+      it('requests no OTP for an existing user on a blocked domain', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'otp-blocked-domain-suborg-id',
+          email: 'otp-existing-user@euploading.com',
+          evm_address: '0x4234567890123456789012345678901234567890',
+          svm_address: 'svm4234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+
+        await expect(
+          controller.initOtp({ userEmail: 'otp-existing-user@euploading.com' }),
+        ).rejects.toThrow(EMAIL_REFUSED_MESSAGE);
+
+        expect(mockParentApiClient.initOtp).not.toHaveBeenCalled();
+      });
+
+      it('still requests an OTP for an existing user on a disposable domain', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'otp-disposable-domain-suborg-id',
+          email: 'otp-existing-user@mailinator.com',
+          evm_address: '0x5234567890123456789012345678901234567890',
+          svm_address: 'svm5234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+        jest.mocked(mockParentApiClient.initOtp).mockResolvedValueOnce({
+          otpId: 'otp-id-disposable',
+          otpEncryptionTargetBundle: 'enclave-target-bundle',
+        } as any);
+
+        const response = await controller.initOtp({
+          userEmail: 'otp-existing-user@mailinator.com',
+        });
+
+        expect(response.otpId).toEqual('otp-id-disposable');
+        expect(mockParentApiClient.initOtp).toHaveBeenCalledTimes(1);
       });
     });
 
