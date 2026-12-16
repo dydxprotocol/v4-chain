@@ -32,7 +32,12 @@ jest.mock('../../../../src/config', () => ({
   ...jest.requireActual('../../../../src/config'),
   MASTER_SIGNER_PUBLIC: '0x1234567890123456789012345678901234567890',
   INDEXER_INTERNAL_IPS: '127.0.0.1',
+  TURNKEY_BLOCKED_EMAIL_DOMAINS: 'euploading.com',
+  TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
+  TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
 }));
+
+const EMAIL_REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address';
 
 describe('TurnkeyController', () => {
   let mockParentApiClient: TurnkeyApiClient;
@@ -41,7 +46,7 @@ describe('TurnkeyController', () => {
   let controller: TurnkeyController;
   const mockUser: TurnkeyUserCreateObject = {
     suborg_id: 'test-suborg-id',
-    email: 'test@example.com',
+    email: 'test@gmail.com',
     salt: 'test-salt',
     created_at: new Date().toISOString(),
     evm_address: '0x1234567890123456789012345678901234567890',
@@ -125,7 +130,7 @@ describe('TurnkeyController', () => {
 
         const response = await controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test@example.com',
+          userEmail: 'test@gmail.com',
           targetPublicKey: 'target-public-key',
         });
 
@@ -154,21 +159,21 @@ describe('TurnkeyController', () => {
           },
         } as any);
         jest.mocked(mockBridgeSenderApiClient.getUser).mockResolvedValue({
-          user: { userId: 'user-id', userEmail: 'test2@example.com', authenticators: [] },
+          user: { userId: 'user-id', userEmail: 'test2@gmail.com', authenticators: [] },
         } as any);
 
         const response = await controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test2@example.com',
+          userEmail: 'test2@gmail.com',
           targetPublicKey: 'target-public-key',
         });
 
         expect(jest.mocked(mockParentApiClient.createSubOrganization)).toHaveBeenCalled();
 
         // Verify user was created in database
-        const createdUser = await TurnkeyUsersTable.findByEmail('test2@example.com');
+        const createdUser = await TurnkeyUsersTable.findByEmail('test2@gmail.com');
         expect(createdUser).toBeDefined();
-        expect(createdUser?.email).toEqual('test2@example.com');
+        expect(createdUser?.email).toEqual('test2@gmail.com');
         expect(createdUser?.suborg_id).toEqual('test-suborg-id-2');
         expect(createdUser?.evm_address).toEqual('0x123');
         expect(createdUser?.svm_address).toEqual('svm-address');
@@ -199,7 +204,7 @@ describe('TurnkeyController', () => {
         } as any);
         const response = await controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test@example.com',
+          userEmail: 'test@gmail.com',
           targetPublicKey: 'target-public-key',
         });
 
@@ -209,7 +214,7 @@ describe('TurnkeyController', () => {
       it('should throw error when required fields are missing', async () => {
         await expect(controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test@example.com',
+          userEmail: 'test@gmail.com',
         })).rejects.toThrow();
       });
 
@@ -221,7 +226,7 @@ describe('TurnkeyController', () => {
         try {
           await expect(controller.signIn({
             signinMethod: SigninMethod.EMAIL,
-            userEmail: 'new-user-capped@example.com',
+            userEmail: 'new-user-capped@gmail.com',
             targetPublicKey: 'target-public-key',
           })).rejects.toThrow(TurnkeyError);
           expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
@@ -229,6 +234,67 @@ describe('TurnkeyController', () => {
           consume.mockRestore();
           config.RATE_LIMIT_ENABLED = false;
         }
+      });
+
+      it.each([
+        ['a reserved test domain', 'new-user@example.com'],
+        ['a blocked domain', 'new-user@euploading.com'],
+        ['a disposable domain', 'new-user@mailinator.com'],
+      ])('refuses a sign-up from %s without a sub-org or an email', async (
+        _name: string,
+        userEmail: string,
+      ) => {
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail,
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(EMAIL_REFUSED_MESSAGE);
+
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        expect(jest.mocked(mockParentApiClient.emailAuth)).not.toHaveBeenCalled();
+        expect(await TurnkeyUsersTable.findByEmail(userEmail)).toBeUndefined();
+      });
+
+      it('sends no email to an existing user on a blocked domain', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'blocked-domain-suborg-id',
+          email: 'existing-user@euploading.com',
+          evm_address: '0x2234567890123456789012345678901234567890',
+          svm_address: 'svm2234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'existing-user@euploading.com',
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(EMAIL_REFUSED_MESSAGE);
+
+        expect(jest.mocked(mockParentApiClient.emailAuth)).not.toHaveBeenCalled();
+      });
+
+      it('still signs in an existing user on a disposable domain', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'disposable-domain-suborg-id',
+          email: 'existing-user@mailinator.com',
+          evm_address: '0x3234567890123456789012345678901234567890',
+          svm_address: 'svm3234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+        jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+          activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+        } as any);
+
+        const response = await controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'existing-user@mailinator.com',
+          targetPublicKey: 'target-public-key',
+        });
+
+        expect(response.organizationId).toEqual('disposable-domain-suborg-id');
+        expect(jest.mocked(mockParentApiClient.emailAuth)).toHaveBeenCalledTimes(1);
       });
     });
 
@@ -255,14 +321,14 @@ describe('TurnkeyController', () => {
 
         const response = await controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'test@example.com',
+          userEmail: 'test@gmail.com',
           targetPublicKey: 'target-public-key',
         });
         expect(response.apiKeyId).toEqual('api-key-id');
 
         await expect(controller.signIn({
           signinMethod: SigninMethod.EMAIL,
-          userEmail: 'new-user-store-down@example.com',
+          userEmail: 'new-user-store-down@gmail.com',
           targetPublicKey: 'target-public-key',
         })).rejects.toThrow(TurnkeyError);
         expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
@@ -482,7 +548,7 @@ describe('TurnkeyController', () => {
         JSON.stringify({
           id: 'otp-token-id-1',
           verification_type: 'OTP_TYPE_EMAIL',
-          contact: 'test@example.com',
+          contact: 'test@gmail.com',
           organization_id: config.TURNKEY_ORGANIZATION_ID || 'parent-org-id',
           public_key: verificationPublicKey,
           exp: String(Date.now() + 300_000),
@@ -585,7 +651,7 @@ describe('TurnkeyController', () => {
 
     describe('POST /otp/verify', () => {
       it('verifies encrypted bundle and reports userExists=true for existing user', async () => {
-        const token = createMockVerificationToken({ contact: 'TEST@example.com' });
+        const token = createMockVerificationToken({ contact: 'TEST@gmail.com' });
         jest.mocked(mockParentApiClient.verifyOtp).mockResolvedValueOnce({
           verificationToken: token,
         } as any);
@@ -603,7 +669,7 @@ describe('TurnkeyController', () => {
         expect(response).toEqual({
           verificationToken: token,
           userExists: true,
-          email: 'test@example.com',
+          email: 'test@gmail.com',
         });
       });
 
@@ -629,7 +695,7 @@ describe('TurnkeyController', () => {
 
     describe('POST /otp/login', () => {
       it('logs in an existing user with OTP_LOGIN_V2 and returns session + salt + dydxAddress', async () => {
-        const token = createMockVerificationToken({ contact: 'test@example.com' });
+        const token = createMockVerificationToken({ contact: 'test@gmail.com' });
         const loginSignature = makeClientSignature();
         jest.mocked(mockParentApiClient.otpLogin).mockResolvedValueOnce({
           session: 'session-jwt-existing',
@@ -763,7 +829,7 @@ describe('TurnkeyController', () => {
         config.RATE_LIMIT_ENABLED = true;
         redisClient.ready = false;
         try {
-          const existingToken = createMockVerificationToken({ contact: 'test@example.com' });
+          const existingToken = createMockVerificationToken({ contact: 'test@gmail.com' });
           jest.mocked(mockParentApiClient.otpLogin).mockResolvedValueOnce({
             session: 'session-during-outage',
           } as any);
@@ -794,7 +860,7 @@ describe('TurnkeyController', () => {
       });
 
       it('strips unvalidated extra properties from clientSignature on POST /otp/login route', async () => {
-        const token = createMockVerificationToken({ contact: 'test@example.com' });
+        const token = createMockVerificationToken({ contact: 'test@gmail.com' });
         const otpLoginSpy = jest
           .spyOn(TurnkeyController.prototype, 'otpLogin')
           .mockResolvedValueOnce({
