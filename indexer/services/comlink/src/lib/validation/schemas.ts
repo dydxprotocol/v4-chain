@@ -458,7 +458,106 @@ const getDepositAddressSchema: Record<string, ParamSchema> = {
   },
 };
 
+const turnkeyOtpInitSchema: Record<string, ParamSchema> = {
+  userEmail: {
+    in: ['body'],
+    isString: {
+      bail: true,
+      errorMessage: 'Must be a valid email address',
+    },
+    isEmail: {
+      errorMessage: 'Must be a valid email address',
+    },
+  },
+};
+
+const turnkeyOtpVerifySchema: Record<string, ParamSchema> = {
+  otpId: {
+    in: ['body'],
+    isString: {
+      bail: true,
+      errorMessage: 'otpId must be a non-empty string',
+    },
+    notEmpty: {
+      options: { ignore_whitespace: true },
+      errorMessage: 'otpId must be a non-empty string',
+    },
+  },
+  encryptedOtpBundle: {
+    in: ['body'],
+    isString: {
+      bail: true,
+      errorMessage: 'encryptedOtpBundle must be a non-empty string',
+    },
+    notEmpty: {
+      options: { ignore_whitespace: true },
+      errorMessage: 'encryptedOtpBundle must be a non-empty string',
+    },
+  },
+};
+
+function isValidTurnkeyClientSignature(value: unknown, fieldName: string): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(`${fieldName} must be an object`);
+  }
+  const sig = value as Record<string, unknown>;
+  if (sig.scheme !== 'CLIENT_SIGNATURE_SCHEME_API_P256') {
+    throw new Error(`${fieldName}.scheme must be CLIENT_SIGNATURE_SCHEME_API_P256`);
+  }
+  for (const key of ['publicKey', 'message', 'signature']) {
+    const fieldVal = sig[key];
+    if (typeof fieldVal !== 'string' || fieldVal.trim().length === 0) {
+      throw new Error(`${fieldName}.${key} must be a non-empty string`);
+    }
+  }
+  return true;
+}
+
+const turnkeyOtpLoginSchema: Record<string, ParamSchema> = {
+  verificationToken: {
+    in: ['body'],
+    isString: {
+      bail: true,
+      errorMessage: 'verificationToken must be a non-empty string',
+    },
+    notEmpty: {
+      options: { ignore_whitespace: true },
+      errorMessage: 'verificationToken must be a non-empty string',
+    },
+  },
+  publicKey: {
+    in: ['body'],
+    isString: {
+      bail: true,
+      errorMessage: 'publicKey must be a non-empty string',
+    },
+    notEmpty: {
+      options: { ignore_whitespace: true },
+      errorMessage: 'publicKey must be a non-empty string',
+    },
+  },
+  clientSignature: {
+    in: ['body'],
+    custom: {
+      options: (value: unknown) => isValidTurnkeyClientSignature(value, 'clientSignature'),
+    },
+  },
+  signupClientSignature: {
+    in: ['body'],
+    optional: true,
+    custom: {
+      options: (value: unknown) => isValidTurnkeyClientSignature(value, 'signupClientSignature'),
+    },
+  },
+};
+
 export const CheckSignInSchema = checkSchema(signInSchema);
+
+export const CheckTurnkeyOtpInitSchema = checkSchema(turnkeyOtpInitSchema);
+
+export const CheckTurnkeyOtpVerifySchema = checkSchema(turnkeyOtpVerifySchema);
+
+export const CheckTurnkeyOtpLoginSchema = checkSchema(turnkeyOtpLoginSchema);
 
 export const CheckUploadDydxAddressSchema = checkSchema(uploadDydxAddressSchema);
 

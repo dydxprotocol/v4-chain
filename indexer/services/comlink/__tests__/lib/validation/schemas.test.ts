@@ -1,5 +1,10 @@
 import { validationResult } from 'express-validator';
-import { CheckSignInSchema } from '../../../src/lib/validation/schemas';
+import {
+  CheckSignInSchema,
+  CheckTurnkeyOtpInitSchema,
+  CheckTurnkeyOtpLoginSchema,
+  CheckTurnkeyOtpVerifySchema,
+} from '../../../src/lib/validation/schemas';
 import { RequestMethod, SigninMethod } from '../../../src/types';
 import { getQueryString, sendRequestToApp } from '../../helpers/helpers';
 import { schemaTestApp } from './helpers';
@@ -37,6 +42,98 @@ describe('schemas', () => {
     it('does not check the link for other sign-in methods, which do not use it', async () => {
       expect(await errorsFor('https://example.com/?token', SigninMethod.SOCIAL))
         .not.toContain('Invalid magic link template');
+    });
+  });
+
+  describe('Turnkey OTP schemas', () => {
+    const runSchema = async (chains: any[], body: Record<string, unknown>) => {
+      const req: any = { body };
+      await Promise.all(chains.map((chain) => chain.run(req)));
+      return validationResult(req).array().map((e) => e.msg);
+    };
+
+    const validSig = {
+      scheme: 'CLIENT_SIGNATURE_SCHEME_API_P256',
+      publicKey: '02abcdef',
+      message: '{"type":"USAGE_TYPE_LOGIN"}',
+      signature: '3045022100abcdef',
+    };
+
+    it('validates CheckTurnkeyOtpInitSchema', async () => {
+      expect(await runSchema(CheckTurnkeyOtpInitSchema, { userEmail: 'user@example.com' })).toEqual(
+        [],
+      );
+      expect(await runSchema(CheckTurnkeyOtpInitSchema, { userEmail: 'bad-email' })).toContain(
+        'Must be a valid email address',
+      );
+      expect(
+        await runSchema(CheckTurnkeyOtpInitSchema, { userEmail: ['user@example.com'] }),
+      ).toContain('Must be a valid email address');
+    });
+
+    it('validates CheckTurnkeyOtpVerifySchema', async () => {
+      expect(
+        await runSchema(CheckTurnkeyOtpVerifySchema, {
+          otpId: 'otp-1',
+          encryptedOtpBundle: 'bundle-1',
+        }),
+      ).toEqual([]);
+      expect(
+        await runSchema(CheckTurnkeyOtpVerifySchema, {
+          otpId: '   ',
+          encryptedOtpBundle: 'bundle-1',
+        }),
+      ).toContain('otpId must be a non-empty string');
+      expect(
+        await runSchema(CheckTurnkeyOtpVerifySchema, {
+          otpId: 'otp-1',
+          encryptedOtpBundle: ['bundle-1'],
+        }),
+      ).toContain('encryptedOtpBundle must be a non-empty string');
+    });
+
+    it('validates CheckTurnkeyOtpLoginSchema', async () => {
+      expect(
+        await runSchema(CheckTurnkeyOtpLoginSchema, {
+          verificationToken: 'jwt-token',
+          publicKey: '03aabbcc',
+          clientSignature: validSig,
+        }),
+      ).toEqual([]);
+
+      expect(
+        await runSchema(CheckTurnkeyOtpLoginSchema, {
+          verificationToken: 'jwt-token',
+          publicKey: '03aabbcc',
+          clientSignature: validSig,
+          signupClientSignature: validSig,
+        }),
+      ).toEqual([]);
+
+      expect(
+        await runSchema(CheckTurnkeyOtpLoginSchema, {
+          verificationToken: 'jwt-token',
+          publicKey: '03aabbcc',
+          clientSignature: { ...validSig, scheme: 'WRONG_SCHEME' },
+        }),
+      ).toContain('clientSignature.scheme must be CLIENT_SIGNATURE_SCHEME_API_P256');
+
+      expect(
+        await runSchema(CheckTurnkeyOtpLoginSchema, {
+          verificationToken: 'jwt-token',
+          publicKey: '03aabbcc',
+          clientSignature: validSig,
+          signupClientSignature: {},
+        }),
+      ).toContain('signupClientSignature.scheme must be CLIENT_SIGNATURE_SCHEME_API_P256');
+
+      expect(
+        await runSchema(CheckTurnkeyOtpLoginSchema, {
+          verificationToken: 'jwt-token',
+          publicKey: '03aabbcc',
+          clientSignature: [],
+        }),
+      ).toContain('clientSignature must be an object');
     });
   });
 

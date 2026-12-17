@@ -2290,6 +2290,155 @@
         "type": "object",
         "additionalProperties": false
       },
+      "TurnkeyOtpInitResponse": {
+        "properties": {
+          "otpId": {
+            "type": "string"
+          },
+          "otpEncryptionTargetBundle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "otpId",
+          "otpEncryptionTargetBundle"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "TurnkeyOtpInitRequest": {
+        "properties": {
+          "userEmail": {
+            "type": "string",
+            "description": "User's email address to send the OTP code to"
+          }
+        },
+        "required": [
+          "userEmail"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "TurnkeyOtpVerifyResponse": {
+        "properties": {
+          "verificationToken": {
+            "type": "string"
+          },
+          "userExists": {
+            "type": "boolean"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "verificationToken",
+          "userExists",
+          "email"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "TurnkeyOtpVerifyRequest": {
+        "properties": {
+          "otpId": {
+            "type": "string",
+            "description": "OTP flow ID returned by POST /turnkey/otp/init"
+          },
+          "encryptedOtpBundle": {
+            "type": "string",
+            "description": "Client-encrypted bundle containing the OTP code and client public key"
+          }
+        },
+        "required": [
+          "otpId",
+          "encryptedOtpBundle"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "TurnkeyOtpLoginResponse": {
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "organizationId": {
+            "type": "string"
+          },
+          "salt": {
+            "type": "string"
+          },
+          "dydxAddress": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "organizationId",
+          "salt",
+          "dydxAddress"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "TurnkeyClientSignatureScheme": {
+        "type": "string",
+        "enum": [
+          "CLIENT_SIGNATURE_SCHEME_API_P256"
+        ],
+        "nullable": false
+      },
+      "TurnkeyClientSignature": {
+        "properties": {
+          "scheme": {
+            "$ref": "#/components/schemas/TurnkeyClientSignatureScheme"
+          },
+          "publicKey": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "scheme",
+          "publicKey",
+          "message",
+          "signature"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "TurnkeyOtpLoginRequest": {
+        "properties": {
+          "verificationToken": {
+            "type": "string",
+            "description": "Enclave-issued verification token returned by POST /turnkey/otp/verify"
+          },
+          "publicKey": {
+            "type": "string",
+            "description": "Session P-256 public key to register on the user's Turnkey session"
+          },
+          "clientSignature": {
+            "$ref": "#/components/schemas/TurnkeyClientSignature",
+            "description": "Signature over the login message produced by the verification-bound client key"
+          },
+          "signupClientSignature": {
+            "$ref": "#/components/schemas/TurnkeyClientSignature",
+            "description": "Signature over the signupV2 message produced by the verification-bound client key.\nRequired when creating a sub-organization for a new user (userExists === false)."
+          }
+        },
+        "required": [
+          "verificationToken",
+          "publicKey",
+          "clientSignature"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
       "AppleLoginResponse": {
         "properties": {
           "success": {
@@ -5054,6 +5203,96 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/turnkey/otp/init": {
+      "post": {
+        "operationId": "InitOtp",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnkeyOtpInitResponse"
+                }
+              }
+            }
+          }
+        },
+        "description": "Initiates an encrypted email OTP flow (ACTIVITY_TYPE_INIT_OTP_V3).\nReturns otpId and otpEncryptionTargetBundle for client-side HPKE encryption of the OTP code.",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnkeyOtpInitRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/turnkey/otp/verify": {
+      "post": {
+        "operationId": "VerifyOtp",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnkeyOtpVerifyResponse"
+                }
+              }
+            }
+          }
+        },
+        "description": "Verifies a client-encrypted OTP bundle (ACTIVITY_TYPE_VERIFY_OTP_V2).\nReturns the enclave-issued verificationToken and whether an account already exists.",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnkeyOtpVerifyRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/turnkey/otp/login": {
+      "post": {
+        "operationId": "OtpLogin",
+        "responses": {
+          "200": {
+            "description": "Ok",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnkeyOtpLoginResponse"
+                }
+              }
+            }
+          }
+        },
+        "description": "Completes encrypted email OTP login (ACTIVITY_TYPE_OTP_LOGIN_V2), creating a new\nsub-organization first (ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V8) if the user is new.",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TurnkeyOtpLoginRequest"
               }
             }
           }

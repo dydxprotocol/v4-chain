@@ -832,6 +832,59 @@ export interface TurnkeyCreateSuborgResponse {
   salt: string,
 }
 
+export type TurnkeyClientSignatureScheme = 'CLIENT_SIGNATURE_SCHEME_API_P256';
+
+export interface TurnkeyClientSignature {
+  scheme: TurnkeyClientSignatureScheme,
+  publicKey: string,
+  message: string,
+  signature: string,
+}
+
+export interface TurnkeyOtpInitRequest {
+  /** User's email address to send the OTP code to */
+  userEmail: string,
+}
+
+export interface TurnkeyOtpInitResponse {
+  otpId: string,
+  otpEncryptionTargetBundle: string,
+}
+
+export interface TurnkeyOtpVerifyRequest {
+  /** OTP flow ID returned by POST /turnkey/otp/init */
+  otpId: string,
+  /** Client-encrypted bundle containing the OTP code and client public key */
+  encryptedOtpBundle: string,
+}
+
+export interface TurnkeyOtpVerifyResponse {
+  verificationToken: string,
+  userExists: boolean,
+  email: string,
+}
+
+export interface TurnkeyOtpLoginRequest {
+  /** Enclave-issued verification token returned by POST /turnkey/otp/verify */
+  verificationToken: string,
+  /** Session P-256 public key to register on the user's Turnkey session */
+  publicKey: string,
+  /** Signature over the login message produced by the verification-bound client key */
+  clientSignature: TurnkeyClientSignature,
+  /**
+   * Signature over the signupV2 message produced by the verification-bound client key.
+   * Required when creating a sub-organization for a new user (userExists === false).
+   */
+  signupClientSignature?: TurnkeyClientSignature,
+}
+
+export interface TurnkeyOtpLoginResponse {
+  session: string,
+  organizationId: string,
+  salt: string,
+  dydxAddress: string,
+}
+
 export interface CreateSuborgParams {
   email?: string,
   providerName?: string,
@@ -839,6 +892,8 @@ export interface CreateSuborgParams {
   authenticatorName?: string,
   challenge?: string,
   attestation?: TurnkeyApiTypes['v1Attestation'],
+  verificationToken?: string,
+  clientSignature?: TurnkeyClientSignature,
   // Caller IP for the per-IP new sub-org limit; absent for internal callers.
   clientIp?: string,
 }
