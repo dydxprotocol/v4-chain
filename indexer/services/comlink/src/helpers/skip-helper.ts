@@ -321,8 +321,8 @@ export async function getKernelAccount(
 ): Promise<CreateKernelAccountReturnType<EntryPointVersion>> {
   // Initialize the turnkey delegated signer account.
   const turnkeyAccount = await createAccount({
-    // @ts-ignore
     client: turnkeyClient.apiClient(),
+    organizationId: config.TURNKEY_ORGANIZATION_ID,
     signWith: config.APPROVAL_SIGNER_PUBLIC_ADDRESS,
   });
   // if smart account approval is enabled, use the session key + approval to sign for txs.
