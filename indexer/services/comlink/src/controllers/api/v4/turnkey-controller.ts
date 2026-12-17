@@ -1,9 +1,10 @@
+import '../../../helpers/polyfill/polyfill';
+
 import { stats } from '@dydxprotocol-indexer/base';
 import { TurnkeyUserFromDatabase, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient, TurnkeyApiTypes, Turnkey as TurnkeyServerSDK } from '@turnkey/sdk-server';
 import express from 'express';
 import { matchedData } from 'express-validator';
-import fetch from 'node-fetch';
 import {
   Controller, Get, Path, Post, Query, Route, Body, Inject,
 } from 'tsoa';
@@ -12,6 +13,7 @@ import { Address, checksumAddress, recoverMessageAddress } from 'viem';
 import {
   defaultRateLimiter,
   turnkeyIpRateLimiter,
+  turnkeyOtpVerifyRateLimiter,
 } from '../../../caches/rate-limiters';
 import config from '../../../config';
 import { addAddressesToAlchemyWebhook } from '../../../helpers/alchemy-helpers';
@@ -24,6 +26,9 @@ import { extractEmailFromOidcToken, TurnkeyHelpers } from '../../../lib/turnkey-
 import { getIpAddr, ipRateLimitKey } from '../../../lib/utils';
 import {
   CheckSignInSchema,
+  CheckTurnkeyOtpInitSchema,
+  CheckTurnkeyOtpVerifySchema,
+  CheckTurnkeyOtpLoginSchema,
   CheckUploadDydxAddressSchema,
   CheckAppleLoginRedirectSchema,
   CheckGetDepositPolicySchema,
@@ -34,6 +39,13 @@ import ExportResponseCodeStats from '../../../request-helpers/export-response-co
 import {
   SigninMethod,
   TurnkeyAuthResponse,
+  TurnkeyClientSignature,
+  TurnkeyOtpInitRequest,
+  TurnkeyOtpInitResponse,
+  TurnkeyOtpVerifyRequest,
+  TurnkeyOtpVerifyResponse,
+  TurnkeyOtpLoginRequest,
+  TurnkeyOtpLoginResponse,
   AppleLoginRedirectRequest,
   AppleLoginResponse,
   DepositPolicyResponse,
@@ -41,10 +53,6 @@ import {
   SubmitDepositPolicyRequest,
   SubmitDepositPolicyResponse,
 } from '../../../types';
-
-// Polyfill fetch globally as it's needed by the turnkey sdk.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-(global as any).fetch = fetch;
 
 export const router: express.Router = express.Router();
 const controllerName: string = 'turnkey-controller';
@@ -295,6 +303,68 @@ export class TurnkeyController extends Controller {
   }
 
   /**
+   * Initiates an encrypted email OTP flow (ACTIVITY_TYPE_INIT_OTP_V3).
+   * Returns otpId and otpEncryptionTargetBundle for client-side HPKE encryption of the OTP code.
+   */
+  @Post('/otp/init')
+  async initOtp(
+    @Body() body: TurnkeyOtpInitRequest,
+      @Inject() clientIp?: string,
+  ): Promise<TurnkeyOtpInitResponse> {
+    if (!body.userEmail) {
+      throw new TurnkeyError('userEmail is required');
+    }
+    try {
+      return await this.turnkeyHelpers.initEmailOtp(body.userEmail, clientIp);
+    } catch (error) {
+      throw TurnkeyHelpers.wrapTurnkeyError(error, 'OTP initialization failed');
+    }
+  }
+
+  /**
+   * Verifies a client-encrypted OTP bundle (ACTIVITY_TYPE_VERIFY_OTP_V2).
+   * Returns the enclave-issued verificationToken and whether an account already exists.
+   */
+  @Post('/otp/verify')
+  async verifyOtp(
+    @Body() body: TurnkeyOtpVerifyRequest,
+  ): Promise<TurnkeyOtpVerifyResponse> {
+    if (!body.otpId || !body.encryptedOtpBundle) {
+      throw new TurnkeyError('otpId and encryptedOtpBundle are required');
+    }
+    try {
+      return await this.turnkeyHelpers.verifyEmailOtp(body.otpId, body.encryptedOtpBundle);
+    } catch (error) {
+      throw TurnkeyHelpers.wrapTurnkeyError(error, 'OTP verification failed');
+    }
+  }
+
+  /**
+   * Completes encrypted email OTP login (ACTIVITY_TYPE_OTP_LOGIN_V2), creating a new
+   * sub-organization first (ACTIVITY_TYPE_CREATE_SUB_ORGANIZATION_V8) if the user is new.
+   */
+  @Post('/otp/login')
+  async otpLogin(
+    @Body() body: TurnkeyOtpLoginRequest,
+      @Inject() clientIp?: string,
+  ): Promise<TurnkeyOtpLoginResponse> {
+    if (!body.verificationToken || !body.publicKey || !body.clientSignature) {
+      throw new TurnkeyError('verificationToken, publicKey, and clientSignature are required');
+    }
+    try {
+      return await this.turnkeyHelpers.otpEmailLogin({
+        verificationToken: body.verificationToken,
+        publicKey: body.publicKey,
+        clientSignature: body.clientSignature,
+        signupClientSignature: body.signupClientSignature,
+        clientIp,
+      });
+    } catch (error) {
+      throw TurnkeyHelpers.wrapTurnkeyError(error, 'OTP login failed');
+    }
+  }
+
+  /**
    * Handles Apple login redirect from Apple's authorization server
    * Exchanges authorization code for ID token and processes user login/signup
    */
@@ -404,6 +474,129 @@ router.post(
     } finally {
       stats.timing(
         `${config.SERVICE_NAME}.${controllerName}.post_signin.timing`,
+        Date.now() - start,
+      );
+    }
+  },
+);
+
+function pickClientSignature(sig: TurnkeyClientSignature): TurnkeyClientSignature {
+  return {
+    scheme: sig.scheme,
+    publicKey: sig.publicKey,
+    message: sig.message,
+    signature: sig.signature,
+  };
+}
+
+router.post(
+  '/otp/init',
+  rateLimiterMiddleware(defaultRateLimiter),
+  rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, turnkeyIpKey),
+  ...CheckTurnkeyOtpInitSchema,
+  handleValidationErrors,
+  ExportResponseCodeStats({ controllerName }),
+  async (req: express.Request, res: express.Response) => {
+    const start: number = Date.now();
+    try {
+      const { userEmail } = matchedData(req) as TurnkeyOtpInitRequest;
+      const controller: TurnkeyController = new TurnkeyController();
+      const response: TurnkeyOtpInitResponse = await controller.initOtp(
+        { userEmail },
+        getIpAddr(req),
+      );
+      return res.send(response);
+    } catch (error) {
+      return handleControllerError(
+        'TurnkeyController POST /otp/init',
+        'Turnkey OTP init error',
+        error,
+        req,
+        res,
+      );
+    } finally {
+      stats.timing(
+        `${config.SERVICE_NAME}.${controllerName}.post_otp_init.timing`,
+        Date.now() - start,
+      );
+    }
+  },
+);
+
+router.post(
+  '/otp/verify',
+  rateLimiterMiddleware(defaultRateLimiter),
+  rateLimiterMiddleware(turnkeyOtpVerifyRateLimiter, undefined, turnkeyIpKey),
+  ...CheckTurnkeyOtpVerifySchema,
+  handleValidationErrors,
+  ExportResponseCodeStats({ controllerName }),
+  async (req: express.Request, res: express.Response) => {
+    const start: number = Date.now();
+    try {
+      const { otpId, encryptedOtpBundle } = matchedData(req) as TurnkeyOtpVerifyRequest;
+      const controller: TurnkeyController = new TurnkeyController();
+      const response: TurnkeyOtpVerifyResponse = await controller.verifyOtp({
+        otpId,
+        encryptedOtpBundle,
+      });
+      return res.send(response);
+    } catch (error) {
+      return handleControllerError(
+        'TurnkeyController POST /otp/verify',
+        'Turnkey OTP verify error',
+        error,
+        req,
+        res,
+      );
+    } finally {
+      stats.timing(
+        `${config.SERVICE_NAME}.${controllerName}.post_otp_verify.timing`,
+        Date.now() - start,
+      );
+    }
+  },
+);
+
+router.post(
+  '/otp/login',
+  rateLimiterMiddleware(defaultRateLimiter),
+  rateLimiterMiddleware(turnkeyOtpVerifyRateLimiter, undefined, turnkeyIpKey),
+  ...CheckTurnkeyOtpLoginSchema,
+  handleValidationErrors,
+  ExportResponseCodeStats({ controllerName }),
+  async (req: express.Request, res: express.Response) => {
+    const start: number = Date.now();
+    try {
+      const {
+        verificationToken,
+        publicKey,
+        clientSignature,
+        signupClientSignature,
+      } = matchedData(req) as TurnkeyOtpLoginRequest;
+      const controller: TurnkeyController = new TurnkeyController();
+      const response: TurnkeyOtpLoginResponse = await controller.otpLogin(
+        {
+          verificationToken,
+          publicKey,
+          clientSignature: pickClientSignature(clientSignature),
+          ...(signupClientSignature !== undefined
+            ? { signupClientSignature: pickClientSignature(signupClientSignature) }
+            : {}),
+        },
+        getIpAddr(req),
+      );
+      return res.send(response);
+    } catch (error) {
+      return handleControllerError(
+        'TurnkeyController POST /otp/login',
+        'Turnkey OTP login error',
+        error,
+        req,
+        res,
+      );
+    } finally {
+      stats.timing(
+        `${config.SERVICE_NAME}.${controllerName}.post_otp_login.timing`,
         Date.now() - start,
       );
     }

@@ -169,7 +169,7 @@ export function getDefaultRateLimiter(): RateLimiterRedis {
 // Generic rate limiter for all GET requests, limits per IP
 export const defaultRateLimiter: RateLimiterRedis = getDefaultRateLimiter();
 
-// Rate-limiter for Turnkey /signin and /uploadAddress together, per IP (IPv6 per /64)
+// Rate-limiter for Turnkey /signin, /otp/init and /uploadAddress together, per IP (IPv6 per /64)
 export function getTurnkeyIpRateLimiter(): RateLimiterRedis {
   return new StoreRateLimiter({
     storeClient: ratelimitRedis.client,
@@ -179,6 +179,17 @@ export function getTurnkeyIpRateLimiter(): RateLimiterRedis {
   });
 }
 export const turnkeyIpRateLimiter: RateLimiterRedis = getTurnkeyIpRateLimiter();
+
+// Rate-limiter for Turnkey /otp/verify and /otp/login together, per IP (IPv6 per /64)
+export function getTurnkeyOtpVerifyRateLimiter(): RateLimiterRedis {
+  return new StoreRateLimiter({
+    storeClient: ratelimitRedis.client,
+    points: config.RATE_LIMIT_TURNKEY_OTP_VERIFY_POINTS,
+    duration: config.RATE_LIMIT_TURNKEY_OTP_VERIFY_DURATION_SECONDS,
+    keyPrefix: `${config.SERVICE_NAME}/turnkey_otp_verify`,
+  });
+}
+export const turnkeyOtpVerifyRateLimiter: RateLimiterRedis = getTurnkeyOtpVerifyRateLimiter();
 
 // New Turnkey sub-orgs per IPv4 address or IPv6 /48, which bounds how much of the global cap one
 // network can take
