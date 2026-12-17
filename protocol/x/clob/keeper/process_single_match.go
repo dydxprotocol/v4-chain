@@ -90,6 +90,30 @@ func (k Keeper) ProcessSingleMatch(
 	takerMatchableOrder := matchWithOrders.TakerOrder
 	fillAmount := matchWithOrders.FillAmount
 
+	// Refuse a match with an order the match guard reports. The failure has the shape of a
+	// collateralization failure, so the memclob removes the order (proposing an UNDERCOLLATERALIZED
+	// removal for a stateful order) and never proposes the match; a proposed match fails here in
+	// DeliverTx.
+	if k.matchGuard != nil {
+		makerLocked := k.matchGuard.OrderLocked(ctx, makerMatchableOrder, false)
+		takerLocked := k.matchGuard.OrderLocked(ctx, takerMatchableOrder, true)
+		if makerLocked || takerLocked {
+			takerUpdateResult, makerUpdateResult = satypes.Success, satypes.Success
+			if takerLocked {
+				takerUpdateResult = satypes.NewlyUndercollateralized
+			}
+			if makerLocked {
+				makerUpdateResult = satypes.NewlyUndercollateralized
+			}
+			return false, takerUpdateResult, makerUpdateResult, affiliateRevSharesQuoteQuantums, errorsmod.Wrapf(
+				satypes.ErrFailedToUpdateSubaccounts,
+				"ProcessSingleMatch: order is locked (maker %v, taker %v)",
+				makerLocked,
+				takerLocked,
+			)
+		}
+	}
+
 	// Retrieve the ClobPair from state.
 	clobPairId := makerMatchableOrder.GetClobPairId()
 	clobPair, found := k.GetClobPair(ctx, clobPairId)
