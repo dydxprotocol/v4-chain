@@ -42,6 +42,12 @@ func (k Keeper) GetOperations(ctx sdk.Context) *types.MsgProposedOperations {
 		k.txDecoder,
 		k.antehandler,
 	); err != nil {
+		// A placement the match guard's policy refuses proposes no operations, so the proposal keeps its
+		// fixed layout with an empty operations transaction. The next replay drops the refused placement.
+		if k.matchGuard != nil && k.matchGuard.IsRefusal(err) {
+			log.ErrorLogWithError(ctx, "MsgProposedOperations refused by the match guard, proposing no operations", err)
+			return &types.MsgProposedOperations{}
+		}
 		operations, _ := k.MemClob.GetOperationsToReplay(ctx)
 		panic(fmt.Sprintf("MsgProposedOperations failed stateful validation: %s. Operations to replay: %+v", err, operations))
 	}
@@ -484,6 +490,18 @@ func (k Keeper) ReplayPlaceOrder(
 	err error,
 ) {
 	order := msg.GetOrder()
+
+	// Apply the match guard's transaction policy to the placement's transaction (the replay context
+	// carries its bytes), so a placement admitted to the queue before the policy applied is dropped.
+	if k.matchGuard != nil {
+		tx, decodeErr := k.txDecoder(ctx.TxBytes())
+		if decodeErr != nil {
+			return 0, 0, nil, decodeErr
+		}
+		if policyErr := k.matchGuard.CheckTxPolicy(ctx, tx); policyErr != nil {
+			return 0, 0, nil, policyErr
+		}
+	}
 
 	// Use the height of the next block. Check if this order would be valid if it were included
 	// in the next block height, not in the block that was already committed.

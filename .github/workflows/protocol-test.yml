@@ -37,6 +37,11 @@ jobs:
       -
         name: Run all tests
         run: make test-ci
+      -
+        name: Test recovery lock
+        run: >-
+          go test -tags='integration_test test_ledger_mock netgo recoverylock_test'
+          ./app/... ./cmd/dydxprotocold/... ./x/canonicalusdc/...
 
   # Runs tests with thread race detection enabled
   test-race:

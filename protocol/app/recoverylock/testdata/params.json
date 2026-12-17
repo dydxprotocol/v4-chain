@@ -1,0 +1,18 @@
+{
+  "recovery_address": "dydx1ksdgkxhjctrgxrz6lw232f92fq7sr3hp76mzv3",
+  "fee_payers": [
+    "dydx1j03vl40hflp3vqnww596qt0vxp9arzzwvpupwa",
+    "dydx14a2cwlzs3xhkaysy6j98yp2c6fgnr8wx40pwu9",
+    "dydx1qpwtnpt5fj8fgt9t62ymeunr2hax4f5gtm3evw",
+    "dydx10zqegayvn827uccv6yzrhxwh9sq2h4jpzc46up",
+    "dydx1wz6rx30vj0t6yr8as4axrd3zjpln8kczsvmeqp",
+    "dydx16n6yq5e8wz47cywl0ezj22r4xw5yypw7mnhuav",
+    "dydx10swdqw97ntnv0wz3hmeujgaxhccn3g7glxpchd",
+    "dydx1v03vs0xrdkqpmz2s0s25092dzckeqdh9r5jvtw"
+  ],
+  "activation_height": 20,
+  "expiry_time": 4102444800,
+  "list_sha256": "5264880bb90959456de77ec0c0e42e43fe6182d3476b71b4c2e5bf7ad72d4fe7",
+  "list_count": 3,
+  "test_values": true
+}

@@ -1,6 +1,9 @@
 package app_test
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -8,9 +11,13 @@ import (
 
 	marketmapmodule "github.com/dydxprotocol/slinky/x/marketmap"
 
+	"cosmossdk.io/log"
 	evidencemodule "cosmossdk.io/x/evidence"
 	feegrantmodule "cosmossdk.io/x/feegrant/module"
 	"cosmossdk.io/x/upgrade"
+	dbm "github.com/cosmos/cosmos-db"
+	"github.com/cosmos/cosmos-sdk/baseapp"
+	addresscodec "github.com/cosmos/cosmos-sdk/codec/address"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	"github.com/cosmos/cosmos-sdk/x/auth"
 	authzmodule "github.com/cosmos/cosmos-sdk/x/authz/module"
@@ -29,8 +36,11 @@ import (
 	ica "github.com/cosmos/ibc-go/v8/modules/apps/27-interchain-accounts"
 	"github.com/cosmos/ibc-go/v8/modules/apps/transfer"
 	ibc "github.com/cosmos/ibc-go/v8/modules/core"
+	"github.com/dydxprotocol/v4-chain/protocol/app"
+	"github.com/dydxprotocol/v4-chain/protocol/app/config"
 	"github.com/dydxprotocol/v4-chain/protocol/app/flags"
 	custommodule "github.com/dydxprotocol/v4-chain/protocol/app/module"
+	"github.com/dydxprotocol/v4-chain/protocol/app/recoverylock"
 	"github.com/dydxprotocol/v4-chain/protocol/mocks"
 	testapp "github.com/dydxprotocol/v4-chain/protocol/testutil/app"
 	accountplusmodule "github.com/dydxprotocol/v4-chain/protocol/x/accountplus"
@@ -55,9 +65,35 @@ import (
 	subaccountsmodule "github.com/dydxprotocol/v4-chain/protocol/x/subaccounts"
 	vaultmodule "github.com/dydxprotocol/v4-chain/protocol/x/vault"
 	vestmodule "github.com/dydxprotocol/v4-chain/protocol/x/vest"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/typ.v4/slices"
 )
+
+// TestMainnetAppRequiresRecoveryLockManifest: while the committed params.json
+// holds placeholders, a mainnet app refuses to start. Once the release values
+// are set, the committed manifest must instead pass the release rules with
+// the app's module accounts, as it does at mainnet startup.
+func TestMainnetAppRequiresRecoveryLockManifest(t *testing.T) {
+	manifest, err := os.ReadFile(filepath.Join("recoverylock", "params.json"))
+	require.NoError(t, err)
+	if !bytes.Contains(manifest, []byte(recoverylock.Placeholder)) {
+		require.NotNil(t, recoverylock.MustConfig(
+			recoverylock.MainnetChainID,
+			addresscodec.NewBech32Codec(config.Bech32PrefixAccAddr),
+			app.ModuleAccountAddrs(),
+			nil,
+		))
+		return
+	}
+	require.PanicsWithValue(t,
+		`recovery lock config for chain "dydx-mainnet-1": params: recovery lock params.json still has `+
+			"SET_BEFORE_TAG fields: activation_height, activation_time_estimate, estimate_ref_height, "+
+			"estimate_ref_time, expiry_time",
+		func() {
+			app.New(log.NewNopLogger(), dbm.NewMemDB(), nil, false, viper.New(), baseapp.SetChainID("dydx-mainnet-1"))
+		})
+}
 
 func getUninitializedStructFields(reflectedStruct reflect.Value) []string {
 	var uninitializedFields []string
@@ -114,6 +150,9 @@ func TestAppIsFullyInitialized(t *testing.T) {
 				"SlinkyClient",
 				"oraclePrometheusServer",
 				"WebsocketStreamingServer",
+
+				// Nil while the recovery lock configuration holds placeholders.
+				"RecoveryLock",
 
 				// Any default constructed type can be considered initialized if the default is what is
 				// expected. getUninitializedStructFields relies on fields being the non-default and

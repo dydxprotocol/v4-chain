@@ -159,6 +159,12 @@ func (d TransferDecorator) transferInjective(
 		return nil, err
 	}
 
+	if guard := d.keeper.accountToModuleGuard; guard != nil {
+		if err := guard(ctx, sender, types.ModuleName); err != nil {
+			return nil, err
+		}
+	}
+
 	cacheCtx, write := ctx.CacheContext()
 	// The physical packet carries the Injective denom, so x/ratelimit does not
 	// charge it against logical USDC capacity.

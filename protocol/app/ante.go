@@ -18,6 +18,7 @@ import (
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 
 	customante "github.com/dydxprotocol/v4-chain/protocol/app/ante"
+	"github.com/dydxprotocol/v4-chain/protocol/app/recoverylock"
 	"github.com/dydxprotocol/v4-chain/protocol/lib"
 	libante "github.com/dydxprotocol/v4-chain/protocol/lib/ante"
 	"github.com/dydxprotocol/v4-chain/protocol/lib/log"
@@ -42,6 +43,8 @@ type HandlerOptions struct {
 	PricesKeeper      pricestypes.PricesKeeper
 	MarketMapKeeper   customante.MarketMapKeeper
 	SendingKeeper     sending.SendingKeeper
+	// RecoveryLock is nil unless a recovery lock is configured.
+	RecoveryLock *recoverylock.Lock
 }
 
 // NewAnteHandler returns an AnteHandler that checks and increments sequence
@@ -117,8 +120,14 @@ func NewAnteHandler(options HandlerOptions) (sdk.AnteHandler, error) {
 		return nil, errorsmod.Wrapf(sdkerrors.ErrLogic, "sending keeper is required for ante builder")
 	}
 
+	var recoveryLock sdk.AnteDecorator
+	if options.RecoveryLock != nil {
+		recoveryLock = recoverylock.Decorator{L: options.RecoveryLock}
+	}
+
 	h := &lockingAnteHandler{
 		authStoreKey:             options.AuthStoreKey,
+		recoveryLock:             recoveryLock,
 		setupContextDecorator:    ante.NewSetUpContextDecorator(),
 		freeInfiniteGasDecorator: customante.NewFreeInfiniteGasDecorator(),
 		extensionOptionsChecker:  ante.NewExtensionOptionsDecorator(options.ExtensionOptionChecker),
@@ -176,6 +185,9 @@ func noOpAnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, err
 type lockingAnteHandler struct {
 	globalLock   sync.Mutex
 	authStoreKey storetypes.StoreKey
+
+	// recoveryLock is nil unless a recovery lock is configured.
+	recoveryLock sdk.AnteDecorator
 
 	setupContextDecorator    ante.SetUpContextDecorator
 	freeInfiniteGasDecorator customante.FreeInfiniteGasDecorator
@@ -259,6 +271,11 @@ func (h *lockingAnteHandler) clobAnteHandle(ctx sdk.Context, tx sdk.Tx, simulate
 		ctx = ctx.WithMultiStore(cacheMs)
 	}
 
+	if h.recoveryLock != nil {
+		if ctx, err = h.recoveryLock.AnteHandle(ctx, tx, simulate, noOpAnteHandle); err != nil {
+			return ctx, err
+		}
+	}
 	if ctx, err = h.consumeTxSizeGas.AnteHandle(ctx, tx, simulate, noOpAnteHandle); err != nil {
 		return ctx, err
 	}
@@ -429,6 +446,11 @@ func (h *lockingAnteHandler) otherMsgAnteHandle(ctx sdk.Context, tx sdk.Tx, simu
 		defer h.globalLock.Unlock()
 	}
 
+	if h.recoveryLock != nil {
+		if ctx, err = h.recoveryLock.AnteHandle(ctx, tx, simulate, noOpAnteHandle); err != nil {
+			return ctx, err
+		}
+	}
 	if ctx, err = h.consumeTxSizeGas.AnteHandle(ctx, tx, simulate, noOpAnteHandle); err != nil {
 		return ctx, err
 	}

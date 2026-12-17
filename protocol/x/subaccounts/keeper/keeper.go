@@ -23,6 +23,8 @@ type (
 		blocktimeKeeper     types.BlocktimeKeeper
 		indexerEventManager indexer_manager.IndexerEventManager
 		streamingManager    streamingtypes.FullNodeStreamingManager
+		transferSourceGuard func(sdk.Context, string) error
+		withdrawalGuard     func(sdk.Context, string, sdk.AccAddress) error
 	}
 )
 
@@ -46,6 +48,14 @@ func NewKeeper(
 		indexerEventManager: indexerEventManager,
 		streamingManager:    streamingManager,
 	}
+}
+
+func (k *Keeper) SetTransferGuards(
+	transfer func(sdk.Context, string) error,
+	withdrawal func(sdk.Context, string, sdk.AccAddress) error,
+) {
+	k.transferSourceGuard = transfer
+	k.withdrawalGuard = withdrawal
 }
 
 func (k Keeper) GetIndexerEventManager() indexer_manager.IndexerEventManager {

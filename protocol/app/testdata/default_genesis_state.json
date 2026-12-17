@@ -78,7 +78,8 @@
         "300s",
         "1800s"
       ]
-    }
+    },
+    "recovery_lock_activation": null
   },
   "bridge": {
     "event_params": {

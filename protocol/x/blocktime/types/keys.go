@@ -22,4 +22,7 @@ const (
 
 	// SynchronyParamsKey defines the key for the SynchronyParams
 	SynchronyParamsKey = "SP:"
+
+	// RecoveryLockActivationKey stores the recovery lock policy commitment.
+	RecoveryLockActivationKey = "RecoveryLockActivation"
 )

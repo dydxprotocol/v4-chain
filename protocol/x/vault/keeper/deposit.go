@@ -18,6 +18,12 @@ func (k Keeper) DepositToMegavault(
 	fromSubaccount satypes.SubaccountId,
 	quoteQuantums *big.Int,
 ) (mintedShares *big.Int, err error) {
+	if k.transferSourceGuard != nil {
+		if err := k.transferSourceGuard(ctx, fromSubaccount.Owner); err != nil {
+			return nil, err
+		}
+	}
+
 	// Mint shares.
 	mintedShares, err = k.MintShares(
 		ctx,
