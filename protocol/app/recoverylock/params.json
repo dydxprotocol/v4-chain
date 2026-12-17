@@ -4,12 +4,12 @@
   "dydx1mhwea2pnk7td6pt44fwl2r8vx4nhm2dcggfumv",
   "dydx1m0rl5rjq8djmzm9heqzhwlxd8l7aj4v39ecudk"
  ],
- "activation_height": "SET_BEFORE_TAG",
- "expiry_time": "SET_BEFORE_TAG",
- "activation_time_estimate": "SET_BEFORE_TAG",
+ "activation_height": 118581500,
+ "expiry_time": 1801958400,
+ "activation_time_estimate": 1797638400,
  "unbonding_seconds": 1814400,
- "estimate_ref_height": "SET_BEFORE_TAG",
- "estimate_ref_time": "SET_BEFORE_TAG",
+ "estimate_ref_height": 118395292,
+ "estimate_ref_time": 1797525727,
  "list_sha256": "d026f9e74e5cf6bdc8558b881e6eb382739eb544d92f6c8d105eab071a3c81b1",
  "list_count": 582,
  "test_values": false
