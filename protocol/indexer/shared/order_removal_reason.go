@@ -62,7 +62,7 @@ func GetOrderRemovalReason(
 	switch orderStatus {
 	case clobtypes.Undercollateralized:
 		return sharedtypes.OrderRemovalReason_ORDER_REMOVAL_REASON_UNDERCOLLATERALIZED, nil
-	case clobtypes.InternalError:
+	case clobtypes.InternalError, clobtypes.MatchGroupByteLimitReached:
 		return sharedtypes.OrderRemovalReason_ORDER_REMOVAL_REASON_INTERNAL_ERROR, nil
 	case clobtypes.ImmediateOrCancelWouldRestOnBook:
 		return sharedtypes.OrderRemovalReason_ORDER_REMOVAL_REASON_IMMEDIATE_OR_CANCEL_WOULD_REST_ON_BOOK, nil

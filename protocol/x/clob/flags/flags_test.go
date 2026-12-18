@@ -163,3 +163,20 @@ func TestGetFlagValuesFromOptions_ShortTermTokenBucket(t *testing.T) {
 	require.Equal(t, uint64(10), got.ShortTermTokenBucketCollateralPerOrder)
 	require.True(t, flags.GetDefaultClobFlags().ShortTermTokenBucketEnabled)
 }
+
+func TestGetFlagValuesFromOptions_OperationsQueueCapShadow(t *testing.T) {
+	cmd := cobra.Command{}
+	flags.AddClobFlagsToCmd(&cmd)
+	require.Contains(t, cmd.Flags().FlagUsages(), flags.OperationsQueueCapShadow)
+	require.True(t, flags.GetDefaultClobFlags().OperationsQueueCapShadow)
+
+	mockOpts := mocks.AppOptions{}
+	mockOpts.On("Get", mock.AnythingOfType("string")).
+		Return(func(key string) interface{} {
+			if key == flags.OperationsQueueCapShadow {
+				return false
+			}
+			return nil
+		})
+	require.False(t, flags.GetClobFlagValuesFromOptions(&mockOpts).OperationsQueueCapShadow)
+}
