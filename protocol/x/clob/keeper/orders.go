@@ -12,6 +12,7 @@ import (
 	"github.com/cometbft/cometbft/crypto/tmhash"
 	"github.com/cosmos/cosmos-sdk/telemetry"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/dydxprotocol/v4-chain/protocol/indexer/msgsender"
 	"github.com/dydxprotocol/v4-chain/protocol/indexer/off_chain_updates"
 	ocutypes "github.com/dydxprotocol/v4-chain/protocol/indexer/off_chain_updates/types"
@@ -223,6 +224,33 @@ func (k Keeper) PlaceShortTermOrder(
 			orderLabels,
 		)
 		return 0, 0, err
+	}
+
+	// Once the operations queue reaches MaxCheckTxOperationsBytes, count the orders that would match
+	// and grow it further, and reject them unless the cap is in shadow mode. Reduce-only orders are
+	// let through so a position can always be closed. This runs before the token bucket so a
+	// rejected order spends no token.
+	if !order.IsReduceOnly() && k.MemClob.OperationsQueueFullForTaker(order) {
+		if k.Flags.OperationsQueueCapShadow {
+			telemetry.IncrCounter(
+				1,
+				types.ModuleName,
+				metrics.PlaceOrder,
+				metrics.OperationsQueueFull,
+				metrics.ShadowRejected,
+			)
+		} else {
+			telemetry.IncrCounterWithLabels(
+				[]string{types.ModuleName, metrics.PlaceOrder, metrics.Rejected, metrics.OperationsQueueFull},
+				1,
+				orderLabels,
+			)
+			return 0, 0, errorsmod.Wrapf(
+				sdkerrors.ErrMempoolIsFull,
+				"operations queue reached %d bytes",
+				types.MaxCheckTxOperationsBytes,
+			)
+		}
 	}
 
 	if err = k.ValidateShortTermOrderTokenBucket(ctx, order); err != nil {
