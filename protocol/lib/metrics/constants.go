@@ -216,6 +216,10 @@ const (
 	AddedToOrderBook                     = "added_to_orderbook"
 	AddToOrderbookCollateralizationCheck = "add_to_orderbook_collateralization_check"
 	Memclob                              = "memclob"
+	IsLiquidation                        = "is_liquidation"
+	MatchGroupByteLimit                  = "match_group_byte_limit"
+	LiquidationOversizedMakerSkipped     = "liquidation_oversized_maker_skipped"
+	OperationsQueueFull                  = "operations_queue_full"
 	ProcessSingleMatchUnexpectedError    = "process_single_match_unexpected_error"
 	RemovedFromOrderBook                 = "removed_from_orderbook"
 
