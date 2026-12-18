@@ -26,6 +26,8 @@ type OperationsToPropose struct {
 	MatchedOrderIdToOrder map[OrderId]Order
 	// A set of order ids where the order removal has already been included in the operations queue.
 	OrderRemovalsInOperationsQueue map[OrderId]bool
+	// Estimated encoded byte size of operations currently queued in OperationsQueue.
+	estimatedBytes int
 }
 
 // NewOperationsToPropose returns a new instance of `OperationsToPropose`.
@@ -47,6 +49,12 @@ func (o *OperationsToPropose) ClearOperationsQueue() {
 	o.OrderHashesInOperationsQueue = make(map[OrderHash]bool, 0)
 	o.MatchedOrderIdToOrder = make(map[OrderId]Order)
 	o.OrderRemovalsInOperationsQueue = make(map[OrderId]bool, 0)
+	o.estimatedBytes = 0
+}
+
+// EstimatedOperationsBytes returns the estimated encoded byte size of operations currently queued.
+func (o *OperationsToPropose) EstimatedOperationsBytes() int {
+	return o.estimatedBytes
 }
 
 // MustAddShortTermOrderTxBytes adds the provided Short-Term order hash and TX bytes into
@@ -101,7 +109,8 @@ func (o *OperationsToPropose) MustAddShortTermOrderPlacementToOperationsQueue(
 		)
 	}
 
-	if _, exists := o.ShortTermOrderHashToTxBytes[orderHash]; !exists {
+	txBytes, exists := o.ShortTermOrderHashToTxBytes[orderHash]
+	if !exists {
 		panic(
 			fmt.Sprintf(
 				"MustAddShortTermOrderPlacementToOperationsQueue: Order (%s) does not exist in "+
@@ -113,6 +122,7 @@ func (o *OperationsToPropose) MustAddShortTermOrderPlacementToOperationsQueue(
 
 	o.OrderHashesInOperationsQueue[orderHash] = true
 	o.OperationsQueue = append(o.OperationsQueue, NewShortTermOrderPlacementInternalOperation(order))
+	o.estimatedBytes += len(txBytes) + 12
 }
 
 // RemoveShortTermOrderTxBytes removes a short term order from `ShortTermOrderHashToTxBytes`.
@@ -234,24 +244,29 @@ func (o *OperationsToPropose) MustAddMatchToOperationsQueue(
 		o.OperationsQueue,
 		matchOperation,
 	)
+	o.estimatedBytes += matchOperation.Size() + 8
 	return matchOperation
 }
 
-// AddZeroFillDeleveragingToOperationsQueue adds a zero-fill deleveraging match operation to the
-// operations queue.
+// AddZeroFillDeleveragingToOperationsQueue prepends a zero-fill deleveraging match operation to
+// the front of the operations queue so withdrawal gating is never pushed past the block byte budget
+// by regular order flow. A subaccount that remains negative TNC after liquidations and deleveraging
+// was already negative TNC in committed state, so index 0 is valid in DeliverTx and mutates no
+// positions or balances.
 func (o *OperationsToPropose) AddZeroFillDeleveragingToOperationsQueue(
 	liquidatedSubaccountId satypes.SubaccountId,
 	perpetualId uint32,
 ) {
-	o.OperationsQueue = append(
-		o.OperationsQueue,
-		NewMatchPerpetualDeleveragingInternalOperation(
-			liquidatedSubaccountId,
-			perpetualId,
-			[]MatchPerpetualDeleveraging_Fill{},
-			false,
-		),
+	op := NewMatchPerpetualDeleveragingInternalOperation(
+		liquidatedSubaccountId,
+		perpetualId,
+		[]MatchPerpetualDeleveraging_Fill{},
+		false,
 	)
+	o.OperationsQueue = append(o.OperationsQueue, InternalOperation{})
+	copy(o.OperationsQueue[1:], o.OperationsQueue[:len(o.OperationsQueue)-1])
+	o.OperationsQueue[0] = op
+	o.estimatedBytes += op.Size() + 8
 }
 
 // MustAddDeleveragingToOperationsQueue adds a deleveraging match operation to the
@@ -319,15 +334,17 @@ func (o *OperationsToPropose) MustAddDeleveragingToOperationsQueue(
 		seenSubaccountIds[fill.OffsettingSubaccountId] = true
 	}
 
+	op := NewMatchPerpetualDeleveragingInternalOperation(
+		liquidatedSubaccountId,
+		perpetualId,
+		fills,
+		isFinalSettlement,
+	)
 	o.OperationsQueue = append(
 		o.OperationsQueue,
-		NewMatchPerpetualDeleveragingInternalOperation(
-			liquidatedSubaccountId,
-			perpetualId,
-			fills,
-			isFinalSettlement,
-		),
+		op,
 	)
+	o.estimatedBytes += op.Size() + 8
 }
 
 // MustAddOrderRemovalToOperationsQueue adds an order removal operation to the
@@ -345,11 +362,13 @@ func (o *OperationsToPropose) MustAddOrderRemovalToOperationsQueue(
 		panic("MustAddOrderRemovalToOperationsQueue: order removal already exists in operations queue")
 	}
 
+	op := NewOrderRemovalInternalOperation(orderId, removalReason)
 	o.OperationsQueue = append(
 		o.OperationsQueue,
-		NewOrderRemovalInternalOperation(orderId, removalReason),
+		op,
 	)
 	o.OrderRemovalsInOperationsQueue[orderId] = true
+	o.estimatedBytes += op.Size() + 8
 }
 
 // IsOrderRemovalInOperationsQueue returns true if the provided order ID is included in
