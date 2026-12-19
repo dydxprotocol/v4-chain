@@ -341,6 +341,16 @@ describe('orders-controller#V4', () => {
         redisOrderToResponseObject(redisTestConstants.defaultRedisOrderGoodTilBlockTime),
         redisOrderToResponseObject(newerRedisOrderGoodTilBlockTime),
       ]);
+
+      const response3: request.Response = await sendRequest({
+        type: RequestMethod.GET,
+        path: `/v4/orders?${getQueryString({
+          ...defaultQueryParams,
+          returnLatestOrders: 'true',
+        })}`,
+      });
+
+      expect(response3.body).toEqual(response.body);
     });
 
     it('Successfully gets multiple redis orders for parent subaccount', async () => {
@@ -387,6 +397,16 @@ describe('orders-controller#V4', () => {
         ),
         redisOrderToResponseObject(isolatedRedisOrder),
       ]);
+
+      const response3: request.Response = await sendRequest({
+        type: RequestMethod.GET,
+        path: `/v4/orders/parentSubaccountNumber?${getQueryString({
+          ...queryParams,
+          returnLatestOrders: 'true',
+        })}`,
+      });
+
+      expect(response3.body).toEqual(response.body);
     });
 
     it.each([
