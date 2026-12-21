@@ -45,6 +45,39 @@ describe('schemas', () => {
     });
   });
 
+  describe('CheckSignInSchema signinMethod', () => {
+    const errorsFor = async (signinMethod: unknown) => {
+      const req: any = {
+        body: {
+          signinMethod,
+          userEmail: 'user@example.com',
+          targetPublicKey: 'target-public-key',
+        },
+      };
+      await Promise.all(CheckSignInSchema.map((chain) => chain.run(req)));
+      return validationResult(req).array().map((e) => `${e.param}: ${e.msg}`);
+    };
+    const notAMethod: string[] = ['signinMethod: Must be one of: social, passkey, email'];
+
+    it.each([
+      SigninMethod.EMAIL,
+      SigninMethod.SOCIAL,
+      SigninMethod.PASSKEY,
+    ])('accepts %s', async (signinMethod: string) => {
+      expect(await errorsFor(signinMethod)).toEqual([]);
+    });
+
+    it.each([
+      ['a list of one method', [SigninMethod.EMAIL]],
+      ['a list of methods', [SigninMethod.SOCIAL, SigninMethod.EMAIL]],
+      ['an object', { method: SigninMethod.EMAIL }],
+      ['another string', 'sms'],
+      ['nothing', undefined],
+    ])('rejects %s', async (_name: string, signinMethod: unknown) => {
+      expect(await errorsFor(signinMethod)).toEqual(notAMethod);
+    });
+  });
+
   describe('Turnkey OTP schemas', () => {
     const runSchema = async (chains: any[], body: Record<string, unknown>) => {
       const req: any = { body };

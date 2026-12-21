@@ -2282,6 +2282,10 @@
           "magicLink": {
             "type": "string",
             "description": "Optional magic link template URL for email authentication"
+          },
+          "turnstileToken": {
+            "type": "string",
+            "description": "Cloudflare Turnstile token, checked for the EMAIL signin method. Each token can be used for\none request."
           }
         },
         "required": [
@@ -2311,6 +2315,10 @@
           "userEmail": {
             "type": "string",
             "description": "User's email address to send the OTP code to"
+          },
+          "turnstileToken": {
+            "type": "string",
+            "description": "Cloudflare Turnstile token. Each token can be used for one request."
           }
         },
         "required": [

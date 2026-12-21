@@ -19,7 +19,7 @@ export function clearStoreErrorLogTimes(): void {
   lastStoreErrorLogAt.clear();
 }
 
-function logStoreError(keyPrefix: string, reject: Error): void {
+export function logStoreError(keyPrefix: string, reject: Error): void {
   const now: number = Date.now();
   const last: number | undefined = lastStoreErrorLogAt.get(keyPrefix);
   if (last !== undefined && now - last < STORE_ERROR_LOG_INTERVAL_MS) {
