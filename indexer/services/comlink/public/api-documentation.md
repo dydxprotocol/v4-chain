@@ -4625,7 +4625,8 @@ const inputBody = '{
     "clientDataJson": "string",
     "credentialId": "string"
   },
-  "magicLink": "string"
+  "magicLink": "string",
+  "turnstileToken": "string"
 }';
 const headers = {
   'Content-Type':'application/json',
@@ -4670,7 +4671,8 @@ fetch(`${baseURL}/turnkey/signin`,
     "clientDataJson": "string",
     "credentialId": "string"
   },
-  "magicLink": "string"
+  "magicLink": "string",
+  "turnstileToken": "string"
 }
 ```
 
@@ -4731,7 +4733,8 @@ print(r.json())
 
 ```javascript
 const inputBody = '{
-  "userEmail": "string"
+  "userEmail": "string",
+  "turnstileToken": "string"
 }';
 const headers = {
   'Content-Type':'application/json',
@@ -4765,7 +4768,8 @@ Returns otpId and otpEncryptionTargetBundle for client-side HPKE encryption of t
 
 ```json
 {
-  "userEmail": "string"
+  "userEmail": "string",
+  "turnstileToken": "string"
 }
 ```
 
@@ -8465,7 +8469,8 @@ A Turnkey policy, in the shape Turnkey's `createPolicy` activity takes.
     "clientDataJson": "string",
     "credentialId": "string"
   },
-  "magicLink": "string"
+  "magicLink": "string",
+  "turnstileToken": "string"
 }
 
 ```
@@ -8488,6 +8493,7 @@ Request interface for user sign-in operations
 |» clientDataJson|string|true|none|none|
 |» credentialId|string|true|none|none|
 |magicLink|string|false|none|Optional magic link template URL for email authentication|
+|turnstileToken|string|false|none|Cloudflare Turnstile token, checked for the EMAIL signin method. Each token can be used for<br />one request.|
 
 ## TurnkeyOtpInitResponse
 
@@ -8520,7 +8526,8 @@ Request interface for user sign-in operations
 
 ```json
 {
-  "userEmail": "string"
+  "userEmail": "string",
+  "turnstileToken": "string"
 }
 
 ```
@@ -8530,6 +8537,7 @@ Request interface for user sign-in operations
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |userEmail|string|true|none|User's email address to send the OTP code to|
+|turnstileToken|string|false|none|Cloudflare Turnstile token. Each token can be used for one request.|
 
 ## TurnkeyOtpVerifyResponse
 

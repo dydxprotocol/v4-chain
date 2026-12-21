@@ -184,6 +184,20 @@ export const configSchema = {
   // the address.
   TURNKEY_EMAIL_MX_CHECK_ENABLED: parseBoolean({ default: true }),
   TURNKEY_EMAIL_MX_CHECK_TIMEOUT_MS: parseInteger({ default: 2_000 }),
+  // Bot check (Cloudflare Turnstile) on the requests that send a sign-in email: /turnkey/otp/init
+  // and /turnkey/signin with the email method. Clients send the widget's token as
+  // `turnstileToken`.
+  // Secret key of the Turnstile widget. While empty, tokens are ignored. Once set, tokens are
+  // verified and the results counted, but no request is refused unless TURNSTILE_ENFORCED.
+  // If Cloudflare refuses the key, no token can be checked and every request is let through.
+  TURNSTILE_SECRET_KEY: parseString({ default: '' }),
+  // Refuse such a request unless it has a valid token. Clients that do not send tokens can then
+  // no longer sign in or sign up by email. Needs TURNSTILE_SECRET_KEY.
+  TURNSTILE_ENFORCED: parseBoolean({ default: false }),
+  // Comma-separated hostnames (subdomains included) of the pages that show the widget. A token
+  // solved on any other page is refused. `*` allows every hostname; an empty value is the default.
+  TURNSTILE_ALLOWED_HOSTNAMES: parseString({ default: 'dydx.trade' }),
+  TURNSTILE_VERIFY_TIMEOUT_MS: parseInteger({ default: 3_000 }),
   // Alchemy auth token for the skip bridge.
   ALCHEMY_AUTH_TOKEN: parseString({ default: '' }),
   ALCHEMY_API_KEY: parseString({ default: '' }),

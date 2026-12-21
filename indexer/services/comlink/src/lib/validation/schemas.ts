@@ -342,6 +342,11 @@ const checkBridgeSchema: Record<string, ParamSchema> = {
 const signInSchema: Record<string, ParamSchema> = {
   signinMethod: {
     in: ['body'],
+    // `isIn` checks each element of a list, so without this ["email"] passes it, while the checks
+    // that compare the method with a string take the request for one that is not an email sign-in.
+    isString: {
+      bail: true,
+    },
     isIn: {
       options: [[SigninMethod.SOCIAL, SigninMethod.PASSKEY, SigninMethod.EMAIL]],
     },
