@@ -411,6 +411,7 @@ router.get(
     returnLatestOrders: {
       in: 'query',
       isBoolean: true,
+      toBoolean: true,
       optional: true,
     },
     includeTypes: {
@@ -565,6 +566,7 @@ router.get(
     returnLatestOrders: {
       in: 'query',
       isBoolean: true,
+      toBoolean: true,
       optional: true,
     },
     includeTypes: {
