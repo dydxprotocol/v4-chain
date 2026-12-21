@@ -844,6 +844,8 @@ export interface TurnkeyClientSignature {
 export interface TurnkeyOtpInitRequest {
   /** User's email address to send the OTP code to */
   userEmail: string,
+  /** Cloudflare Turnstile token. Each token can be used for one request. */
+  turnstileToken?: string,
 }
 
 export interface TurnkeyOtpInitResponse {

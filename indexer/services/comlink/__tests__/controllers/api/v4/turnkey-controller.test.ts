@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
 import express from 'express';
+import * as nodeFetch from 'node-fetch';
 import request from 'supertest';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
@@ -950,6 +951,144 @@ describe('TurnkeyController', () => {
           otpLoginSpy.mockRestore();
         }
       });
+    });
+  });
+
+  describe('Turnstile check', () => {
+    const emailSignin = {
+      signinMethod: SigninMethod.EMAIL,
+      userEmail: 'turnstile-user@gmail.com',
+      targetPublicKey: 'target-public-key',
+    };
+    const otpInit = { userEmail: 'turnstile-user@gmail.com' };
+    // Each route that sends an email, with a valid request that has no token.
+    const emailRoutes: [string, object][] = [
+      ['/signin', emailSignin],
+      ['/otp/init', otpInit],
+    ];
+
+    let siteverify: jest.SpyInstance;
+    // The controller methods that send the email. A request reaches them only past the check.
+    let sendEmail: Record<string, jest.SpyInstance>;
+
+    const post = (path: string, body: object): request.Test => (
+      request(express().use(express.json()).use(turnkeyRouter)).post(path).send(body)
+    );
+    const siteverifyAnswers = (body: object): void => {
+      siteverify.mockResolvedValue({ ok: true, status: 200, json: () => Promise.resolve(body) });
+    };
+
+    beforeEach(() => {
+      config.TURNSTILE_SECRET_KEY = 'test-secret-key';
+      config.TURNSTILE_ENFORCED = true;
+      siteverify = jest.spyOn(nodeFetch, 'default')
+        .mockRejectedValue(new Error('unexpected request'));
+      sendEmail = {
+        '/signin': jest.spyOn(TurnkeyController.prototype, 'signIn')
+          .mockResolvedValue({ salt: 'salt' }),
+        '/otp/init': jest.spyOn(TurnkeyController.prototype, 'initOtp')
+          .mockResolvedValue({ otpId: 'otp-id', otpEncryptionTargetBundle: 'bundle' }),
+      };
+    });
+
+    afterEach(() => {
+      [siteverify, ...Object.values(sendEmail)].forEach((spy) => spy.mockRestore());
+      config.TURNSTILE_SECRET_KEY = '';
+      config.TURNSTILE_ENFORCED = false;
+    });
+
+    it.each(emailRoutes)('%s sends no email for a request without a token', async (
+      path: string,
+      body: object,
+    ) => {
+      const response = await post(path, body).expect(400);
+
+      expect(response.body.errors).toEqual([
+        { type: 'TURNSTILE_ERROR', msg: 'turnstileToken is required' },
+      ]);
+      expect(sendEmail[path]).not.toHaveBeenCalled();
+      expect(siteverify).not.toHaveBeenCalled();
+    });
+
+    it.each(emailRoutes)('%s sends no email for a token Cloudflare refuses', async (
+      path: string,
+      body: object,
+    ) => {
+      siteverifyAnswers({ success: false, 'error-codes': ['invalid-input-response'] });
+
+      const response = await post(path, { ...body, turnstileToken: 'made-up' }).expect(400);
+
+      expect(response.body.errors[0].type).toEqual('TURNSTILE_ERROR');
+      expect(sendEmail[path]).not.toHaveBeenCalled();
+    });
+
+    it.each(emailRoutes)('%s sends the email for a valid token', async (
+      path: string,
+      body: object,
+    ) => {
+      siteverifyAnswers({ success: true });
+
+      await post(path, { ...body, turnstileToken: 'solved' }).expect(200);
+
+      expect(sendEmail[path]).toHaveBeenCalledTimes(1);
+      expect(siteverify).toHaveBeenCalledTimes(1);
+      expect(new URLSearchParams(siteverify.mock.calls[0][1].body).get('response'))
+        .toEqual('solved');
+    });
+
+    it.each(emailRoutes)('%s sends the email when the token cannot be checked', async (
+      path: string,
+      body: object,
+    ) => {
+      siteverify.mockRejectedValue(new Error('network timeout'));
+
+      await post(path, { ...body, turnstileToken: 'solved' }).expect(200);
+
+      expect(sendEmail[path]).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(emailRoutes)('%s does not use up the token of a request that fails validation', async (
+      path: string,
+      body: object,
+    ) => {
+      await post(path, { ...body, userEmail: 'not-an-email', turnstileToken: 'solved' })
+        .expect(400);
+
+      expect(siteverify).not.toHaveBeenCalled();
+      expect(sendEmail[path]).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['social', {
+        signinMethod: SigninMethod.SOCIAL,
+        provider: 'google',
+        oidcToken: 'oidc-token',
+        targetPublicKey: 'target-public-key',
+      }],
+      ['passkey', {
+        signinMethod: SigninMethod.PASSKEY,
+        challenge: 'challenge',
+        attestation: { credentialId: 'credential-id' },
+      }],
+    ])('/signin asks no token of a %s sign-in, which sends no email', async (
+      _name: string,
+      body: object,
+    ) => {
+      await post('/signin', body).expect(200);
+
+      expect(sendEmail['/signin']).toHaveBeenCalledTimes(1);
+      expect(siteverify).not.toHaveBeenCalled();
+    });
+
+    it.each(emailRoutes)('%s sends the email without a token while not enforced', async (
+      path: string,
+      body: object,
+    ) => {
+      config.TURNSTILE_ENFORCED = false;
+
+      await post(path, body).expect(200);
+
+      expect(sendEmail[path]).toHaveBeenCalledTimes(1);
     });
   });
 });

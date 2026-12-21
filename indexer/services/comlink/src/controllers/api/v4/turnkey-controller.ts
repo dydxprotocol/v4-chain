@@ -23,6 +23,7 @@ import { NotFoundError, TurnkeyError } from '../../../lib/errors';
 import { handleControllerError } from '../../../lib/helpers';
 import { rateLimiterMiddleware } from '../../../lib/rate-limit';
 import { extractEmailFromOidcToken, TurnkeyHelpers } from '../../../lib/turnkey-helpers';
+import { turnstileMiddleware } from '../../../lib/turnstile';
 import { getIpAddr, ipRateLimitKey } from '../../../lib/utils';
 import {
   CheckSignInSchema,
@@ -77,6 +78,11 @@ interface SignInRequest {
   attestation?: TurnkeyApiTypes['v1Attestation'],
   /** Optional magic link template URL for email authentication */
   magicLink?: string,
+  /**
+   * Cloudflare Turnstile token, checked for the EMAIL signin method. Each token can be used for
+   * one request.
+   */
+  turnstileToken?: string,
 }
 
 @Route('turnkey')
@@ -443,6 +449,11 @@ router.post(
   ...CheckSignInSchema,
   handleValidationErrors,
   ExportResponseCodeStats({ controllerName }),
+  // Only email sign-in sends an email.
+  turnstileMiddleware(
+    'signin',
+    (req: express.Request) => req.body.signinMethod === SigninMethod.EMAIL,
+  ),
   async (req: express.Request, res: express.Response) => {
     const start: number = Date.now();
 
@@ -496,6 +507,7 @@ router.post(
   ...CheckTurnkeyOtpInitSchema,
   handleValidationErrors,
   ExportResponseCodeStats({ controllerName }),
+  turnstileMiddleware('otp_init'),
   async (req: express.Request, res: express.Response) => {
     const start: number = Date.now();
     try {
