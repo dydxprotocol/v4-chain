@@ -25,6 +25,8 @@ type ClobFlags struct {
 	ShortTermTokenBucketBurstBlocks        uint32
 	ShortTermTokenBucketVolumePerOrder     uint64
 	ShortTermTokenBucketCollateralPerOrder uint64
+
+	OperationsQueueCapShadow bool
 }
 
 // List of CLI flags.
@@ -46,6 +48,9 @@ const (
 	ShortTermTokenBucketBurstBlocks        = "short-term-token-bucket-burst-blocks"
 	ShortTermTokenBucketVolumePerOrder     = "short-term-token-bucket-volume-per-order-quote-quantums"
 	ShortTermTokenBucketCollateralPerOrder = "short-term-token-bucket-collateral-per-order-quote-quantums"
+
+	// Operations queue.
+	OperationsQueueCapShadow = "operations-queue-cap-shadow"
 )
 
 // Default values.
@@ -65,6 +70,8 @@ const (
 	DefaultShortTermTokenBucketBurstBlocks        = 1000
 	DefaultShortTermTokenBucketVolumePerOrder     = 50_000_000_000 // $50k of 30-day volume
 	DefaultShortTermTokenBucketCollateralPerOrder = 500_000_000    // $500 of net collateral
+
+	DefaultOperationsQueueCapShadow = true
 )
 
 var DefaultMevTelemetryHosts = []string{}
@@ -157,6 +164,12 @@ func AddClobFlagsToCmd(cmd *cobra.Command) {
 			DefaultShortTermTokenBucketCollateralPerOrder,
 		),
 	)
+	cmd.Flags().Bool(
+		OperationsQueueCapShadow,
+		DefaultOperationsQueueCapShadow,
+		"Counts the short-term orders that would match once the operations queue is at its CheckTx byte cap "+
+			"without rejecting them. Set to false to reject them.",
+	)
 }
 
 func GetDefaultClobFlags() ClobFlags {
@@ -173,6 +186,7 @@ func GetDefaultClobFlags() ClobFlags {
 		ShortTermTokenBucketBurstBlocks:        DefaultShortTermTokenBucketBurstBlocks,
 		ShortTermTokenBucketVolumePerOrder:     DefaultShortTermTokenBucketVolumePerOrder,
 		ShortTermTokenBucketCollateralPerOrder: DefaultShortTermTokenBucketCollateralPerOrder,
+		OperationsQueueCapShadow:               DefaultOperationsQueueCapShadow,
 	}
 }
 
@@ -254,6 +268,12 @@ func GetClobFlagValuesFromOptions(
 	if option := appOpts.Get(ShortTermTokenBucketCollateralPerOrder); option != nil {
 		if v, err := cast.ToUint64E(option); err == nil {
 			result.ShortTermTokenBucketCollateralPerOrder = v
+		}
+	}
+
+	if option := appOpts.Get(OperationsQueueCapShadow); option != nil {
+		if v, err := cast.ToBoolE(option); err == nil {
+			result.OperationsQueueCapShadow = v
 		}
 	}
 
