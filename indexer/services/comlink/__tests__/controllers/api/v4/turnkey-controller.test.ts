@@ -13,6 +13,7 @@ import {
   turnkeyIpRateLimiter,
   turnkeyNewSuborgGlobalLimiter,
   turnkeyOtpVerifyRateLimiter,
+  turnstileTokenLimiter,
 } from '../../../../src/caches/rate-limiters';
 import config from '../../../../src/config';
 import { TURNKEY_EMAIL_CUSTOMIZATION } from '../../../../src/constants';
@@ -36,6 +37,10 @@ jest.mock('../../../../src/config', () => ({
   TURNKEY_BLOCKED_EMAIL_DOMAINS: 'euploading.com',
   TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
   TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
+  TURNSTILE_SECRET_KEY: '',
+  TURNSTILE_ENFORCED: false,
+  TURNSTILE_ALLOWED_HOSTNAMES: 'dydx.trade',
+  TURNSTILE_VERIFY_TIMEOUT_MS: 3_000,
 }));
 
 const EMAIL_REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address';
@@ -967,7 +972,11 @@ describe('TurnkeyController', () => {
       ['/otp/init', otpInit],
     ];
 
+    const storeClient: any = ratelimitRedis.client;
+    let storeReady: boolean;
     let siteverify: jest.SpyInstance;
+    // Records a token as used. No token was used before, unless a test says so.
+    let recordToken: jest.SpyInstance;
     // The controller methods that send the email. A request reaches them only past the check.
     let sendEmail: Record<string, jest.SpyInstance>;
 
@@ -983,6 +992,9 @@ describe('TurnkeyController', () => {
       config.TURNSTILE_ENFORCED = true;
       siteverify = jest.spyOn(nodeFetch, 'default')
         .mockRejectedValue(new Error('unexpected request'));
+      storeReady = storeClient.ready;
+      storeClient.ready = true;
+      recordToken = jest.spyOn(turnstileTokenLimiter, 'consume').mockResolvedValue({} as any);
       sendEmail = {
         '/signin': jest.spyOn(TurnkeyController.prototype, 'signIn')
           .mockResolvedValue({ salt: 'salt' }),
@@ -992,7 +1004,8 @@ describe('TurnkeyController', () => {
     });
 
     afterEach(() => {
-      [siteverify, ...Object.values(sendEmail)].forEach((spy) => spy.mockRestore());
+      [siteverify, recordToken, ...Object.values(sendEmail)].forEach((spy) => spy.mockRestore());
+      storeClient.ready = storeReady;
       config.TURNSTILE_SECRET_KEY = '';
       config.TURNSTILE_ENFORCED = false;
     });
@@ -1026,7 +1039,7 @@ describe('TurnkeyController', () => {
       path: string,
       body: object,
     ) => {
-      siteverifyAnswers({ success: true });
+      siteverifyAnswers({ success: true, hostname: 'dydx.trade' });
 
       await post(path, { ...body, turnstileToken: 'solved' }).expect(200);
 
@@ -1034,6 +1047,47 @@ describe('TurnkeyController', () => {
       expect(siteverify).toHaveBeenCalledTimes(1);
       expect(new URLSearchParams(siteverify.mock.calls[0][1].body).get('response'))
         .toEqual('solved');
+    });
+
+    it.each(emailRoutes)('%s sends no email for a token that was used before', async (
+      path: string,
+      body: object,
+    ) => {
+      // As the limiter refuses: with its result, which is not an Error.
+      recordToken.mockRejectedValue({ remainingPoints: 0, msBeforeNext: 120_000 });
+      siteverifyAnswers({ success: true, hostname: 'dydx.trade' });
+
+      const response = await post(path, { ...body, turnstileToken: 'solved' }).expect(400);
+
+      expect(response.body.errors[0].type).toEqual('TURNSTILE_ERROR');
+      expect(sendEmail[path]).not.toHaveBeenCalled();
+      expect(siteverify).not.toHaveBeenCalled();
+    });
+
+    it.each(emailRoutes)('%s sends no email for a token solved on another site', async (
+      path: string,
+      body: object,
+    ) => {
+      siteverifyAnswers({ success: true, hostname: 'example.com' });
+
+      const response = await post(path, { ...body, turnstileToken: 'solved' }).expect(400);
+
+      expect(response.body.errors[0].type).toEqual('TURNSTILE_ERROR');
+      expect(sendEmail[path]).not.toHaveBeenCalled();
+    });
+
+    it.each(emailRoutes)('%s sends no email for a token Cloudflare cannot parse', async (
+      path: string,
+      body: object,
+    ) => {
+      siteverifyAnswers({ success: false, 'error-codes': ['bad-request'] });
+
+      await post(path, { ...body, turnstileToken: 'solved' }).expect(400);
+      // Not of the characters of a token: refused before Cloudflare is asked.
+      await post(path, { ...body, turnstileToken: '\u4e2d'.repeat(2048) }).expect(400);
+
+      expect(sendEmail[path]).not.toHaveBeenCalled();
+      expect(siteverify).toHaveBeenCalledTimes(1);
     });
 
     it.each(emailRoutes)('%s sends the email when the token cannot be checked', async (
@@ -1054,8 +1108,32 @@ describe('TurnkeyController', () => {
       await post(path, { ...body, userEmail: 'not-an-email', turnstileToken: 'solved' })
         .expect(400);
 
+      expect(recordToken).not.toHaveBeenCalled();
       expect(siteverify).not.toHaveBeenCalled();
       expect(sendEmail[path]).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['with a valid token', { turnstileToken: 'solved' }],
+      ['without a token', {}],
+    ])('/signin refuses a sign-in method given as a list, %s', async (
+      _name: string,
+      token: object,
+    ) => {
+      siteverifyAnswers({ success: true, hostname: 'dydx.trade' });
+
+      const response = await post('/signin', {
+        ...emailSignin,
+        ...token,
+        signinMethod: [SigninMethod.EMAIL],
+      }).expect(400);
+
+      expect(response.body.errors).toEqual([expect.objectContaining({
+        param: 'signinMethod',
+        msg: 'Must be one of: social, passkey, email',
+      })]);
+      expect(sendEmail['/signin']).not.toHaveBeenCalled();
+      expect(siteverify).not.toHaveBeenCalled();
     });
 
     it.each([
