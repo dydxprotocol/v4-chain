@@ -214,6 +214,21 @@ export function getTurnkeyNewSuborgGlobalLimiter(): RateLimiterRedis {
 }
 export const turnkeyNewSuborgGlobalLimiter: RateLimiterRedis = getTurnkeyNewSuborgGlobalLimiter();
 
+// How long Cloudflare accepts a Turnstile token after the challenge is solved.
+const TURNSTILE_TOKEN_LIFETIME_SECONDS: number = 300;
+
+// One use per Turnstile token, keyed by the token's hash: the first consume of a key sets it for
+// the lifetime of a token (SET NX EX) and succeeds, and every later one is refused.
+export function getTurnstileTokenLimiter(): RateLimiterRedis {
+  return new StoreRateLimiter({
+    storeClient: ratelimitRedis.client,
+    points: 1,
+    duration: TURNSTILE_TOKEN_LIFETIME_SECONDS,
+    keyPrefix: `${config.SERVICE_NAME}/turnstile_token`,
+  });
+}
+export const turnstileTokenLimiter: RateLimiterRedis = getTurnstileTokenLimiter();
+
 // The screen limiters guard a paid provider, so on store errors and timeouts they fall back to
 // memory: screening keeps working and stays capped.
 function getScreenProviderStoreLimiter(
