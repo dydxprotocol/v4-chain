@@ -1076,6 +1076,7 @@ func TestPlaceOrder_SendOffchainMessages(t *testing.T) {
 
 	order := constants.Order_Carl_Num0_Id5_Clob0_Buy2BTC_Price50000
 	msgPlaceOrder := &types.MsgPlaceOrder{Order: order}
+	memClob.On("OperationsQueueFullForTaker", order).Return(false)
 	memClob.On("PlaceOrder", ctx, order).
 		Return(order.GetBaseQuantums(), types.OrderStatus(0), constants.TestOffchainUpdates, nil)
 

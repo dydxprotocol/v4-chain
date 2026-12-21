@@ -338,6 +338,20 @@ func GetProposedOperationsTx(
 		n, tx = n+1, next
 	}
 
+	// Truncate on causal-group boundaries: never emit trailing short-term order placements whose
+	// consuming match did not fit in the block, as they have no state effect in DeliverTx and only
+	// waste block bytes.
+	trimmed := n
+	for trimmed > 0 && ops[trimmed-1].GetShortTermOrderPlacement() != nil {
+		trimmed--
+	}
+	if trimmed != n {
+		if tx, err = encode(trimmed); err != nil {
+			return OperationsTxResponse{}, err
+		}
+		n = trimmed
+	}
+
 	telemetry.IncrCounter(1, ModuleName, metrics.OperationsTx, metrics.Truncated)
 
 	return OperationsTxResponse{Tx: tx, NumOperations: n}, nil
