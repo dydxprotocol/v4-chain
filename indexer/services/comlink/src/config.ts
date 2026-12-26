@@ -180,6 +180,9 @@ export const configSchema = {
       'passmail.net', 'passmail.com', 'passinbox.com', 'passfwd.com',
     ].join(','),
   }),
+  // Refuse sign-ups from plus aliases (user+tag@gmail.com) on any domain: one inbox has any
+  // number of them, each of which would be a separate account. Existing users are not affected.
+  TURNKEY_BLOCK_EMAIL_ALIASES: parseBoolean({ default: true }),
   // Refuse domains that DNS says have no mail server. A lookup that fails or times out allows
   // the address.
   TURNKEY_EMAIL_MX_CHECK_ENABLED: parseBoolean({ default: true }),
