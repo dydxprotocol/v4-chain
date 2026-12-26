@@ -1214,6 +1214,13 @@ describe('TurnkeyController', () => {
       config.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED = true;
     });
 
+    it('is off unless it is switched on', () => {
+      // The config this file runs with sets it, so that the tests of the legacy sign-in reach it.
+      const { default: actualConfig } = jest.requireActual('../../../../src/config');
+
+      expect(actualConfig.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED).toBe(false);
+    });
+
     it('signs in by email while the legacy sign-in is on, and counts it', async () => {
       await post(emailSignin).expect(200);
 

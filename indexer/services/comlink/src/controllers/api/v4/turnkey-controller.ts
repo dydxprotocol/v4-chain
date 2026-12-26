@@ -63,9 +63,9 @@ const controllerName: string = 'turnkey-controller';
  */
 interface SignInRequest {
   /**
-   * The authentication method to use (EMAIL, SOCIAL, or PASSKEY). EMAIL is deprecated: use the
-   * /turnkey/otp routes instead. Once it is switched off, it is refused with a 400 whose error
-   * has type EMAIL_SIGNIN_RETIRED.
+   * The authentication method to use (EMAIL, SOCIAL, or PASSKEY). EMAIL is retired: use the
+   * /turnkey/otp routes instead. Unless it has been switched back on, it is refused with a 400
+   * whose error has type EMAIL_SIGNIN_RETIRED.
    */
   signinMethod: SigninMethod,
   /** User's email address (required for EMAIL signin method) */
@@ -444,7 +444,7 @@ const turnkeyIpKey = (_req: express.Request, ipAddr: string): string => ipRateLi
 
 /**
  * Counts the /signin requests by method, which shows how many clients still use the legacy email
- * method, and refuses that method while TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED is off.
+ * method, and refuses that method unless TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED is set.
  *
  * Register it after validation, so that only the known methods are counted, and before the
  * Turnstile check, so that a refused request does not use up its token.
