@@ -8,7 +8,9 @@ import {
   v1AuthenticatorParamsV2,
   v1OauthProviderParamsV2,
 } from '@turnkey/sdk-server';
-import { decodeJwt } from 'jose';
+import {
+  createRemoteJWKSet, decodeJwt, jwtVerify, JWTPayload,
+} from 'jose';
 import { Address, checksumAddress } from 'viem';
 
 import {
@@ -35,6 +37,18 @@ import { ipRateLimitKey, isIndexerIp } from './utils';
 
 const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SECONDS_TO_MS_THRESHOLD = 1_000_000_000_000;
+
+// Social sign-in OIDC providers whose tokens are verified before any claim is trusted.
+const GOOGLE_ISSUERS: string[] = ['https://accounts.google.com', 'accounts.google.com'];
+const APPLE_ISSUER: string = 'https://appleid.apple.com';
+const GOOGLE_JWKS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const APPLE_JWKS = createRemoteJWKSet(new URL('https://appleid.apple.com/auth/keys'));
+
+export interface VerifiedOidcClaims {
+  email?: string,
+  emailVerified: boolean,
+  sub: string,
+}
 
 export interface ParsedOtpVerificationToken {
   id: string,
@@ -492,8 +506,15 @@ export class TurnkeyHelpers {
     targetPublicKey: string,
     clientIp?: string,
   ) {
-    // Extract email from Google OIDC token if available
-    const extractedEmail = extractEmailFromOidcToken(oidcToken, provider)?.toLowerCase();
+    // Verify the OIDC token (signature, issuer, audience, expiry) and require a verified email
+    // before trusting any claim or linking accounts. Turnkey verifies the signature but does not
+    // pin the audience, so without this a token minted for another OAuth client - or by another
+    // identity provider - could be used to create or take over a sub-organization.
+    const claims = await verifyOidcToken(provider, oidcToken);
+    const extractedEmail = claims.email;
+    if (!extractedEmail || !claims.emailVerified) {
+      throw new TurnkeyError('Social sign-in requires a verified email address');
+    }
 
     let suborg: TurnkeyCreateSuborgResponse | undefined = await this.getSuborg({
       oidcToken,
@@ -647,6 +668,77 @@ export function extractEmailFromOidcToken(
     });
     return undefined;
   }
+}
+
+/**
+ * The OAuth client IDs a social sign-in token's `aud` may match, from config. Apple falls back to
+ * APPLE_SERVICE_ID, the client id comlink already uses for Apple.
+ */
+function allowedOidcAudiences(provider: string): string[] {
+  const raw: string = provider === 'apple'
+    ? (config.APPLE_OAUTH_CLIENT_IDS || config.APPLE_SERVICE_ID)
+    : config.GOOGLE_OAUTH_CLIENT_IDS;
+  return raw.split(',').map((id) => id.trim()).filter((id) => id.length > 0);
+}
+
+/**
+ * Verifies a social sign-in OIDC token against the provider's published keys - signature, issuer,
+ * audience and expiry - and returns the claims comlink is willing to trust.
+ *
+ * Turnkey verifies the token's signature when it is used, but it does not pin the audience, so a
+ * token minted for a different OAuth client, or by a self-run identity provider, would otherwise
+ * be accepted and its unverified `email` used to link accounts. Pinning the audience to our own
+ * client ids, and requiring `email_verified`, is what stops a token from another app or provider
+ * from creating or taking over a sub-organization.
+ *
+ * Fails closed: if no audience is configured for the provider, the token is refused.
+ */
+export async function verifyOidcToken(
+  provider: string,
+  oidcToken: string,
+): Promise<VerifiedOidcClaims> {
+  const normalized: string = provider.toLowerCase();
+  let jwks: ReturnType<typeof createRemoteJWKSet>;
+  let issuer: string | string[];
+  if (normalized === 'google') {
+    jwks = GOOGLE_JWKS;
+    issuer = GOOGLE_ISSUERS;
+  } else if (normalized === 'apple') {
+    jwks = APPLE_JWKS;
+    issuer = APPLE_ISSUER;
+  } else {
+    throw new TurnkeyError(`Unsupported social sign-in provider: ${provider}`);
+  }
+
+  const audience: string[] = allowedOidcAudiences(normalized);
+  if (audience.length === 0) {
+    logger.error({
+      at: 'TurnkeyHelpers#verifyOidcToken',
+      message: 'No OAuth client ids configured for provider; refusing social sign-in',
+      provider: normalized,
+    });
+    throw new TurnkeyError('Social sign-in is not available');
+  }
+
+  let payload: JWTPayload;
+  try {
+    ({ payload } = await jwtVerify(oidcToken, jwks, { issuer, audience }));
+  } catch (error) {
+    throw new TurnkeyError(
+      `Invalid ${normalized} token: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  const email: string | undefined = typeof payload.email === 'string'
+    ? payload.email.toLowerCase()
+    : undefined;
+  // Google sends a boolean; Apple sends the string 'true'.
+  const emailVerified: boolean = payload.email_verified === true || payload.email_verified === 'true';
+  return {
+    email,
+    emailVerified,
+    sub: typeof payload.sub === 'string' ? payload.sub : '',
+  };
 }
 
 /**

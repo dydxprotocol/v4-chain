@@ -180,6 +180,9 @@ export const configSchema = {
       'passmail.net', 'passmail.com', 'passinbox.com', 'passfwd.com',
     ].join(','),
   }),
+  // Refuse sign-ups from plus aliases (user+tag@gmail.com) on any domain: one inbox has any
+  // number of them, each of which would be a separate account. Existing users are not affected.
+  TURNKEY_BLOCK_EMAIL_ALIASES: parseBoolean({ default: true }),
   // Refuse domains that DNS says have no mail server. A lookup that fails or times out allows
   // the address.
   TURNKEY_EMAIL_MX_CHECK_ENABLED: parseBoolean({ default: true }),
@@ -220,6 +223,13 @@ export const configSchema = {
   APPLE_KEY_ID: parseString({ default: '' }),
   APPLE_PRIVATE_KEY: parseString({ default: '' }),
   APPLE_APP_SCHEME: parseString({ default: 'dydxV4' }),
+
+  // Comma-separated OAuth client ids that a social sign-in OIDC token's `aud` must match. A token
+  // minted for any other client is refused, so it cannot be used to create or take over a Turnkey
+  // sub-organization. Social sign-in for a provider is refused until its client ids are set.
+  GOOGLE_OAUTH_CLIENT_IDS: parseString({ default: '' }),
+  // Allowed audiences for Apple ID tokens. Falls back to APPLE_SERVICE_ID when unset.
+  APPLE_OAUTH_CLIENT_IDS: parseString({ default: '' }),
 
   // webhook ids, defaults to the production webhook id.
   ETHEREUM_WEBHOOK_ID: parseString({ default: 'wh_ctbkt6y9hez91xr2' }),
