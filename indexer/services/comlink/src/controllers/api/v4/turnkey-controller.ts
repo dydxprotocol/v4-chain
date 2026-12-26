@@ -20,7 +20,7 @@ import { addAddressesToAlchemyWebhook } from '../../../helpers/alchemy-helpers';
 import { PolicyEngine } from '../../../helpers/policy-engine';
 import { AppleHelpers } from '../../../lib/apple-helpers';
 import { NotFoundError, TurnkeyError } from '../../../lib/errors';
-import { handleControllerError } from '../../../lib/helpers';
+import { create4xxResponse, handleControllerError } from '../../../lib/helpers';
 import { rateLimiterMiddleware } from '../../../lib/rate-limit';
 import { extractEmailFromOidcToken, TurnkeyHelpers } from '../../../lib/turnkey-helpers';
 import { turnstileMiddleware } from '../../../lib/turnstile';
@@ -62,7 +62,11 @@ const controllerName: string = 'turnkey-controller';
  * Request interface for user sign-in operations
  */
 interface SignInRequest {
-  /** The authentication method to use (EMAIL, SOCIAL, or PASSKEY) */
+  /**
+   * The authentication method to use (EMAIL, SOCIAL, or PASSKEY). EMAIL is deprecated: use the
+   * /turnkey/otp routes instead. Once it is switched off, it is refused with a 400 whose error
+   * has type EMAIL_SIGNIN_RETIRED.
+   */
   signinMethod: SigninMethod,
   /** User's email address (required for EMAIL signin method) */
   userEmail?: string,
@@ -438,6 +442,39 @@ export class TurnkeyController extends Controller {
 
 const turnkeyIpKey = (_req: express.Request, ipAddr: string): string => ipRateLimitKey(ipAddr);
 
+/**
+ * Counts the /signin requests by method, which shows how many clients still use the legacy email
+ * method, and refuses that method while TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED is off.
+ *
+ * Register it after validation, so that only the known methods are counted, and before the
+ * Turnstile check, so that a refused request does not use up its token.
+ */
+function legacyEmailSigninMiddleware(
+  req: express.Request,
+  res: express.Response,
+  next: express.NextFunction,
+) {
+  const signinMethod: SigninMethod = req.body.signinMethod;
+  const retired: boolean = signinMethod === SigninMethod.EMAIL &&
+    !config.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED;
+  stats.increment(`${config.SERVICE_NAME}.turnkey_signin`, 1, {
+    signin_method: signinMethod,
+    retired: String(retired),
+  });
+
+  if (retired) {
+    // Clients that predate the OTP routes may show this message to the user as it is.
+    return create4xxResponse(
+      res,
+      'Sign-in by email link is no longer available. Please update or refresh the app, then ' +
+        'sign in by email again.',
+      400,
+      { type: 'EMAIL_SIGNIN_RETIRED' },
+    );
+  }
+  return next();
+}
+
 // The Turnkey routes fail open while the rate-limit store is down, like other routes, so existing
 // users can still sign in during an outage. A new sub-org is still refused then
 // (reserveNewSuborgSlot fails closed), so sign-ups stay capped.
@@ -449,6 +486,7 @@ router.post(
   ...CheckSignInSchema,
   handleValidationErrors,
   ExportResponseCodeStats({ controllerName }),
+  legacyEmailSigninMiddleware,
   // Only email sign-in sends an email.
   turnstileMiddleware(
     'signin',
