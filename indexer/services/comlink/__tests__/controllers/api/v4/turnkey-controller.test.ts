@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 
+import { stats } from '@dydxprotocol-indexer/base';
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
 import express from 'express';
@@ -37,6 +38,7 @@ jest.mock('../../../../src/config', () => ({
   TURNKEY_BLOCKED_EMAIL_DOMAINS: 'euploading.com',
   TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
   TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
+  TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED: true,
   TURNSTILE_SECRET_KEY: '',
   TURNSTILE_ENFORCED: false,
   TURNSTILE_ALLOWED_HOSTNAMES: 'dydx.trade',
@@ -1167,6 +1169,117 @@ describe('TurnkeyController', () => {
       await post(path, body).expect(200);
 
       expect(sendEmail[path]).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Legacy email sign-in switch', () => {
+    const emailSignin = {
+      signinMethod: SigninMethod.EMAIL,
+      userEmail: 'legacy-user@gmail.com',
+      targetPublicKey: 'target-public-key',
+    };
+    const otherSignins: [string, object][] = [
+      [SigninMethod.SOCIAL, {
+        signinMethod: SigninMethod.SOCIAL,
+        provider: 'google',
+        oidcToken: 'oidc-token',
+        targetPublicKey: 'target-public-key',
+      }],
+      [SigninMethod.PASSKEY, {
+        signinMethod: SigninMethod.PASSKEY,
+        challenge: 'challenge',
+        attestation: { credentialId: 'credential-id' },
+      }],
+    ];
+
+    let signIn: jest.SpyInstance;
+    let increment: jest.SpyInstance;
+
+    const post = (body: object): request.Test => (
+      request(express().use(express.json()).use(turnkeyRouter)).post('/signin').send(body)
+    );
+    // The tags of each count of a /signin request.
+    const counted = (): object[] => increment.mock.calls
+      .filter(([name]: [string]) => name === `${config.SERVICE_NAME}.turnkey_signin`)
+      .map(([, , tags]: [string, number, object]) => tags);
+
+    beforeEach(() => {
+      signIn = jest.spyOn(TurnkeyController.prototype, 'signIn').mockResolvedValue({ salt: 'salt' });
+      increment = jest.spyOn(stats, 'increment');
+    });
+
+    afterEach(() => {
+      signIn.mockRestore();
+      increment.mockRestore();
+      config.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED = true;
+    });
+
+    it('is off unless it is switched on', () => {
+      // The config this file runs with sets it, so that the tests of the legacy sign-in reach it.
+      const { default: actualConfig } = jest.requireActual('../../../../src/config');
+
+      expect(actualConfig.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED).toBe(false);
+    });
+
+    it('signs in by email while the legacy sign-in is on, and counts it', async () => {
+      await post(emailSignin).expect(200);
+
+      expect(signIn).toHaveBeenCalledTimes(1);
+      expect(counted()).toEqual([{ signin_method: 'email', retired: 'false' }]);
+    });
+
+    it('refuses an email sign-in once the legacy sign-in is off, and counts it', async () => {
+      config.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED = false;
+
+      const response = await post(emailSignin).expect(400);
+
+      expect(response.body.errors).toEqual([{
+        type: 'EMAIL_SIGNIN_RETIRED',
+        msg: expect.stringContaining('no longer available'),
+      }]);
+      expect(signIn).not.toHaveBeenCalled();
+      expect(counted()).toEqual([{ signin_method: 'email', retired: 'true' }]);
+    });
+
+    it('does not use up the Turnstile token of an email sign-in it refuses', async () => {
+      config.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED = false;
+      config.TURNSTILE_SECRET_KEY = 'test-secret-key';
+      config.TURNSTILE_ENFORCED = true;
+      const siteverify = jest.spyOn(nodeFetch, 'default')
+        .mockRejectedValue(new Error('unexpected request'));
+      const recordToken = jest.spyOn(turnstileTokenLimiter, 'consume');
+
+      try {
+        const response = await post({ ...emailSignin, turnstileToken: 'solved' }).expect(400);
+
+        expect(response.body.errors[0].type).toEqual('EMAIL_SIGNIN_RETIRED');
+        expect(recordToken).not.toHaveBeenCalled();
+        expect(siteverify).not.toHaveBeenCalled();
+      } finally {
+        siteverify.mockRestore();
+        recordToken.mockRestore();
+        config.TURNSTILE_SECRET_KEY = '';
+        config.TURNSTILE_ENFORCED = false;
+      }
+    });
+
+    it.each(otherSignins)('still signs in by %s once the legacy sign-in is off', async (
+      method: string,
+      body: object,
+    ) => {
+      config.TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED = false;
+
+      await post(body).expect(200);
+
+      expect(signIn).toHaveBeenCalledTimes(1);
+      expect(counted()).toEqual([{ signin_method: method, retired: 'false' }]);
+    });
+
+    it('does not count a request that fails validation', async () => {
+      await post({ ...emailSignin, signinMethod: 'carrier-pigeon' }).expect(400);
+      await post({ ...emailSignin, userEmail: 'not-an-email' }).expect(400);
+
+      expect(counted()).toEqual([]);
     });
   });
 });

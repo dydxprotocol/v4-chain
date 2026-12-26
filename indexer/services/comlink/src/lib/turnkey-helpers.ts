@@ -292,7 +292,8 @@ export class TurnkeyHelpers {
    * Creates a suborg if it doesn't already exist.
    *
    * @deprecated Retiring January 16, 2027 in favor of initEmailOtp -> verifyEmailOtp ->
-   * otpEmailLogin. Kept during rollout for existing web and mobile clients.
+   * otpEmailLogin. Kept during rollout for existing web and mobile clients, but the /signin route
+   * refuses it unless TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED is set.
    */
   async emailSignin(
     userEmail: string,

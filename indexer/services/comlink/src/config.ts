@@ -143,6 +143,12 @@ export const configSchema = {
   // API keys for senders to use to start bridging.
   TURNKEY_API_SENDER_PRIVATE_KEY: parseString({ default: '' }),
   TURNKEY_API_SENDER_PUBLIC_KEY: parseString({ default: '' }),
+  // The legacy email sign-in: /turnkey/signin with the email method, which emails a magic link.
+  // The /turnkey/otp routes replace it. Off by default: it is refused with a 400 of type
+  // EMAIL_SIGNIN_RETIRED, before an email is sent or a sub-org created, so clients that still use
+  // it cannot sign in or sign up by email. Set to true to keep it working for them. Social and
+  // passkey sign-in are not affected.
+  TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED: parseBoolean({ default: false }),
   TURNKEY_MAGIC_LINK_TEMPLATE: parseString({ default: '' }),
   // Origin (and optional path prefix) a client-supplied magic link must have.
   TURNKEY_MAGIC_LINK_VALIDATION: parseString({ default: 'https://dydx.trade/' }),
