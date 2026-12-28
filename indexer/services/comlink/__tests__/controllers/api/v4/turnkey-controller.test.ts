@@ -3,6 +3,7 @@ import { createHash } from 'crypto';
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
 import express from 'express';
+import { jwtVerify } from 'jose';
 import * as nodeFetch from 'node-fetch';
 import request from 'supertest';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -37,13 +38,25 @@ jest.mock('../../../../src/config', () => ({
   TURNKEY_BLOCKED_EMAIL_DOMAINS: 'euploading.com',
   TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
   TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
+  TURNKEY_BLOCK_EMAIL_ALIASES: true,
   TURNSTILE_SECRET_KEY: '',
   TURNSTILE_ENFORCED: false,
   TURNSTILE_ALLOWED_HOSTNAMES: 'dydx.trade',
   TURNSTILE_VERIFY_TIMEOUT_MS: 3_000,
+  GOOGLE_OAUTH_CLIENT_IDS: 'test-google-client',
+  APPLE_OAUTH_CLIENT_IDS: 'test-apple-client',
+}));
+
+// socialSignin verifies the OIDC token via jose.jwtVerify against the provider JWKS. Mock it so
+// these tests exercise the sign-in flow without a real signed token. Verification itself is
+// covered by oidc-verify.test.ts and oidc-verify-real.test.ts.
+jest.mock('jose', () => ({
+  ...jest.requireActual('jose'),
+  jwtVerify: jest.fn(),
 }));
 
 const EMAIL_REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address';
+const PLUS_ALIAS_REFUSED_MESSAGE: string = 'Email addresses with a "+" alias cannot be used';
 
 describe('TurnkeyController', () => {
   let mockParentApiClient: TurnkeyApiClient;
@@ -108,6 +121,11 @@ describe('TurnkeyController', () => {
 
     // Replace the private policyEngine property with our mock
     (controller as any).policyEngine = mockPolicyEngine;
+
+    // Default: OIDC token verifies to a verified email. Individual tests can override.
+    jest.mocked(jwtVerify).mockResolvedValue({
+      payload: { email: 'test@gmail.com', email_verified: true, sub: 'google-sub' },
+    } as any);
 
     await TurnkeyUsersTable.create(mockUser);
     await TurnkeyUsersTable.create(mockUser2);
@@ -300,6 +318,47 @@ describe('TurnkeyController', () => {
         });
 
         expect(response.organizationId).toEqual('disposable-domain-suborg-id');
+        expect(jest.mocked(mockParentApiClient.emailAuth)).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses a sign-up from an alias without a sub-org or an email', async () => {
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockClear();
+
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'New-User+Alias@gmail.com',
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(PLUS_ALIAS_REFUSED_MESSAGE);
+
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        expect(jest.mocked(mockParentApiClient.emailAuth)).not.toHaveBeenCalled();
+        expect(await TurnkeyUsersTable.findByEmail('new-user+alias@gmail.com')).toBeUndefined();
+      });
+
+      it('still signs in an existing user who signed up with an alias', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'alias-suborg-id',
+          email: 'existing-user+alias@gmail.com',
+          evm_address: '0x6234567890123456789012345678901234567890',
+          svm_address: 'svm6234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+          activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+        } as any);
+
+        const response = await controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'Existing-User+Alias@gmail.com',
+          targetPublicKey: 'target-public-key',
+        });
+
+        expect(response.organizationId).toEqual('alias-suborg-id');
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
         expect(jest.mocked(mockParentApiClient.emailAuth)).toHaveBeenCalledTimes(1);
       });
     });
@@ -705,6 +764,39 @@ describe('TurnkeyController', () => {
 
         expect(response.otpId).toEqual('otp-id-disposable');
         expect(mockParentApiClient.initOtp).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses a sign-up from an alias without requesting an OTP', async () => {
+        await expect(
+          controller.initOtp({ userEmail: 'Otp-New-User+Alias@gmail.com' }),
+        ).rejects.toThrow(PLUS_ALIAS_REFUSED_MESSAGE);
+
+        expect(mockParentApiClient.initOtp).not.toHaveBeenCalled();
+        expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+      });
+
+      it('still requests an OTP for an existing user who signed up with an alias', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'otp-alias-suborg-id',
+          email: 'otp-existing-user+alias@gmail.com',
+          evm_address: '0x7234567890123456789012345678901234567890',
+          svm_address: 'svm7234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+        jest.mocked(mockParentApiClient.initOtp).mockResolvedValueOnce({
+          otpId: 'otp-id-alias',
+          otpEncryptionTargetBundle: 'enclave-target-bundle',
+        } as any);
+
+        const response = await controller.initOtp({
+          userEmail: 'Otp-Existing-User+Alias@gmail.com',
+        });
+
+        expect(response.otpId).toEqual('otp-id-alias');
+        expect(mockParentApiClient.initOtp).toHaveBeenCalledWith(
+          expect.objectContaining({ contact: 'otp-existing-user+alias@gmail.com' }),
+        );
       });
     });
 
