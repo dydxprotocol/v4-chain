@@ -487,6 +487,13 @@ func (m *MemClobPriceTimePriority) GetOperationsToReplay(ctx sdk.Context) (
 	return m.operationsToPropose.GetOperationsToReplay()
 }
 
+// OperationsQueueFullForTaker reports whether the operations queue has reached
+// MaxCheckTxOperationsBytes and the order would match, growing it further.
+func (m *MemClobPriceTimePriority) OperationsQueueFullForTaker(order types.Order) bool {
+	return m.operationsToPropose.EstimatedOperationsBytes() >= types.MaxCheckTxOperationsBytes &&
+		m.mustGetOrderbook(order.GetClobPairId()).takerCrossesBook(&order)
+}
+
 // PlaceOrder will perform the following operations:
 // - Validate the order against memclob in-memory state.
 // - If the newly placed order causes an overlap, match orders within that orderbook.
@@ -605,6 +612,19 @@ func (m *MemClobPriceTimePriority) PlaceOrder(
 
 	remainingSize := takerOrderStatus.RemainingQuantums
 	orderSizeOptimisticallyFilledFromMatchingQuantums = takerOrderStatus.OrderOptimisticallyFilledQuantums
+
+	// A taker stopped by its match-group byte limit still crosses the book, so its remaining size
+	// cannot rest. An IOC order ends here like any partially filled IOC order, which also removes a
+	// conditional one from state; it could not be placed again once these fills commit. A long-term
+	// or conditional order that is not IOC stays in state and is placed again when this block's
+	// operations are replayed, so it is not reported to the Indexer as removed.
+	if takerOrderStatus.OrderStatus == types.MatchGroupByteLimitReached {
+		if order.GetTimeInForce() == types.Order_TIME_IN_FORCE_IOC {
+			takerOrderStatus.OrderStatus = types.Success
+		} else if order.IsStatefulOrder() {
+			return orderSizeOptimisticallyFilledFromMatchingQuantums, takerOrderStatus.OrderStatus, offchainUpdates, nil
+		}
+	}
 
 	// If the status of the taker order is not successful, do not attempt to add the order to the orderbook.
 	if !takerOrderStatus.OrderStatus.IsSuccess() {
@@ -995,6 +1015,42 @@ func (m *MemClobPriceTimePriority) ReplayOperations(
 
 			// Skip post-only orders if postOnlyFilter is false or non-post-only orders if postOnlyFilter is true.
 			if postOnlyFilter != order.IsPostOnlyOrder() {
+				continue
+			}
+
+			// Past the replay byte budget, drop Short-Term orders that would match, since only
+			// matches grow the operations queue; an order that would rest is replayed as usual.
+			// An order that has expired or fails validation also takes the normal path, which
+			// adds no bytes and decides what, if anything, the Indexer is told about it. A dropped
+			// replacement takes the order it replaces off the book as well, so a quote its owner
+			// has already replaced is never left resting. Reduce-only orders are not exempt here:
+			// this budget is what keeps room for liquidations and deleveraging.
+			orderbook := m.mustGetOrderbook(order.GetClobPairId())
+			if !postOnlyFilter &&
+				m.operationsToPropose.EstimatedOperationsBytes() >= types.MaxReplayOperationsBytes &&
+				order.GetGoodTilBlock() > lib.MustConvertIntegerToUint32(ctx.BlockHeight()) &&
+				orderbook.takerCrossesBook(&order) &&
+				m.validateNewOrder(ctx, order) == nil {
+				telemetry.IncrCounter(
+					1,
+					types.ModuleName,
+					metrics.ReplayOperations,
+					metrics.OperationsQueueFull,
+					metrics.Count,
+				)
+				if orderbook.hasOrder(order.OrderId) {
+					m.mustRemoveOrder(ctx, order.OrderId)
+				}
+				if m.generateOffchainUpdates {
+					if message, success := off_chain_updates.CreateOrderRemoveMessageWithReason(
+						ctx,
+						order.OrderId,
+						indexersharedtypes.OrderRemovalReason_ORDER_REMOVAL_REASON_INTERNAL_ERROR,
+						ocutypes.OrderRemoveV1_ORDER_REMOVAL_STATUS_BEST_EFFORT_CANCELED,
+					); success {
+						existingOffchainUpdates.AddRemoveMessage(order.OrderId, message)
+					}
+				}
 				continue
 			}
 
@@ -1658,6 +1714,28 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 	var takerOrderHashWasSet bool
 	var bigTotalMatchedAmount *big.Int = big.NewInt(0)
 
+	// Track the estimated encoded bytes this match group will add to the operations queue so a
+	// single sweep of many makers cannot exceed the block operations budget. Liquidations use a
+	// smaller cap so a dust wall cannot make a liquidation unfittable, and stop growing the queue
+	// past MaxOperationsBytesAfterLiquidations so the deleveraging operations queued after them
+	// still fit in the block. A capped liquidation continues on the next block without triggering
+	// deleveraging.
+	maxGroupBytes := types.MaxMatchGroupBytes
+	if takerIsLiquidation {
+		maxGroupBytes = min(
+			types.MaxLiquidationMatchGroupBytes,
+			types.MaxOperationsBytesAfterLiquidations-m.operationsToPropose.EstimatedOperationsBytes(),
+		)
+	}
+	matchGroupBytes := 128
+	oversizedMakersSkipped := 0
+	if !takerIsLiquidation {
+		takerOrder := newTakerOrder.MustGetOrder()
+		if takerOrder.IsShortTermOrder() && !m.operationsToPropose.IsOrderPlacementInOperationsQueue(takerOrder) {
+			matchGroupBytes += len(ctx.TxBytes()) + 12
+		}
+	}
+
 	// Begin attempting to match orders. The below loop performs the following high-level operations, in order:
 	// - Find the next best maker order if it exists. If not, stop matching.
 	// - Check if the orderbook is crossed. If not, stop matching.
@@ -1720,11 +1798,24 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 			continue
 		}
 
-		// Perform a lightweight check on maker orders that use the new smart account authentication flow.
-		// Note that this only applies to short term orders since short term orders go through the ante
-		// handlers one more time during `DeliverTx`.
+		// A Short-Term maker that is not queued yet adds its placement tx to the operations queue
+		// when it is filled.
+		makerPlacementBytes := 0
 		if makerOrder.Order.IsShortTermOrder() {
 			txBytes := m.operationsToPropose.MustGetShortTermOrderTxBytes(makerOrder.Order)
+			if !m.operationsToPropose.IsOrderPlacementInOperationsQueue(makerOrder.Order) {
+				// A liquidation leaves a maker with an oversized placement resting and moves on, so
+				// padded txs cannot use up its byte limit in a handful of dust fills.
+				if takerIsLiquidation && len(txBytes) > types.MaxLiquidationMakerTxBytes {
+					oversizedMakersSkipped++
+					continue
+				}
+				makerPlacementBytes = len(txBytes) + 12
+			}
+
+			// Perform a lightweight check on maker orders that use the new smart account authentication flow.
+			// Note that this only applies to short term orders since short term orders go through the ante
+			// handlers one more time during `DeliverTx`.
 			err := m.clobKeeper.MaybeValidateAuthenticators(ctx, txBytes)
 			if err != nil {
 				makerOrdersToRemove = append(
@@ -1801,6 +1892,21 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 			}
 
 			matchedAmount = resizedMatchAmount
+		}
+
+		// Bound the match group's size in the operations queue. This runs after the checks above
+		// so a maker they skip or remove never ends the sweep. Always allow one fill so an order
+		// cannot be wedged.
+		fill := types.MakerFill{MakerOrderId: makerOrderId, FillAmount: matchedAmount.ToUint64()}
+		nextMakerBytes := fill.Size() + 8 + makerPlacementBytes
+		if len(newMakerFills) > 0 && matchGroupBytes+nextMakerBytes > maxGroupBytes {
+			telemetry.IncrCounterWithLabels(
+				[]string{types.ModuleName, metrics.Memclob, metrics.MatchGroupByteLimit, metrics.Count},
+				1,
+				[]gometrics.Label{metrics.GetLabelForBoolValue(metrics.IsLiquidation, takerIsLiquidation)},
+			)
+			takerOrderStatus.OrderStatus = types.MatchGroupByteLimitReached
+			break
 		}
 
 		// Perform collateralization checks to verify the orders can be filled.
@@ -1966,6 +2072,7 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 			MakerOrderId: makerOrderId,
 			FillAmount:   matchedAmount.ToUint64(),
 		})
+		matchGroupBytes += nextMakerBytes
 
 		// 4.
 		if newTakerOrder.IsReduceOnly() && takerRemainingSize > 0 {
@@ -1981,6 +2088,16 @@ func (m *MemClobPriceTimePriority) mustPerformTakerOrderMatching(
 		if takerRemainingSize == 0 {
 			break
 		}
+	}
+
+	if oversizedMakersSkipped > 0 {
+		telemetry.IncrCounter(
+			float32(oversizedMakersSkipped),
+			types.ModuleName,
+			metrics.Memclob,
+			metrics.LiquidationOversizedMakerSkipped,
+			metrics.Count,
+		)
 	}
 
 	// Update the remaining size of the taker order now that matching has ended.

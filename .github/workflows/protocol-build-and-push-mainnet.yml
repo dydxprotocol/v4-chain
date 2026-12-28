@@ -24,6 +24,11 @@ jobs:
         with:
           fetch-depth: '0'  # without this, ignite fails.
 
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v1
         with:

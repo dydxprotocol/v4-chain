@@ -137,6 +137,10 @@ type AdvanceToBlockOptions struct {
 	// end up in the mempool (i.e. CheckTx failed to filter bad msg txs out).
 	RequestPrepareProposalTxsOverride [][]byte
 
+	// RequestPrepareProposalMaxTxBytes overrides the byte limit passed into the PrepareProposalHandler,
+	// which is otherwise unlimited. This is useful for testing proposals that have to be truncated.
+	RequestPrepareProposalMaxTxBytes int64
+
 	// RequestProcessProposalTxsOverride allows overriding the txs that gets passed into the
 	// ProcessProposalHandler. This is useful for testing scenarios where bad validators end
 	// up proposing an invalid block proposal.
@@ -753,6 +757,9 @@ func (tApp *TestApp) AdvanceToBlock(
 			}
 			if options.RequestPrepareProposalTxsOverride != nil {
 				prepareRequest.Txs = options.RequestPrepareProposalTxsOverride
+			}
+			if options.RequestPrepareProposalMaxTxBytes != 0 {
+				prepareRequest.MaxTxBytes = options.RequestPrepareProposalMaxTxBytes
 			}
 			prepareResponse, prepareErr := tApp.App.PrepareProposal(&prepareRequest)
 
