@@ -22,7 +22,7 @@ import { AppleHelpers } from '../../../lib/apple-helpers';
 import { NotFoundError, TurnkeyError } from '../../../lib/errors';
 import { create4xxResponse, handleControllerError } from '../../../lib/helpers';
 import { rateLimiterMiddleware } from '../../../lib/rate-limit';
-import { extractEmailFromOidcToken, TurnkeyHelpers } from '../../../lib/turnkey-helpers';
+import { TurnkeyHelpers } from '../../../lib/turnkey-helpers';
 import { signinMethodEnabled } from '../../../lib/turnkey-signin-toggle';
 import { turnstileMiddleware } from '../../../lib/turnstile';
 import { getIpAddr, ipRateLimitKey } from '../../../lib/utils';
@@ -403,13 +403,8 @@ export class TurnkeyController extends Controller {
         config.APPLE_KEY_ID,
         privKey,
       );
-      // Extract email from ID token
-      const email = extractEmailFromOidcToken(tokenResponse.id_token, 'apple');
-      if (!email) {
-        throw new TurnkeyError('No email found in Apple ID token');
-      }
-
-      // Use social signin with Apple provider
+      // socialSignin verifies the Apple ID token (signature, issuer, audience, email_verified)
+      // and requires a verified email, so the token is not trusted before that check.
       const socialResponse = await this.turnkeyHelpers.socialSignin(
         'apple',
         tokenResponse.id_token,

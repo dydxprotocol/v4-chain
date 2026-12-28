@@ -4,6 +4,7 @@ import { stats } from '@dydxprotocol-indexer/base';
 import { dbHelpers, TurnkeyUserCreateObject, TurnkeyUsersTable } from '@dydxprotocol-indexer/postgres';
 import { TurnkeyApiClient } from '@turnkey/sdk-server';
 import express from 'express';
+import { jwtVerify } from 'jose';
 import * as nodeFetch from 'node-fetch';
 import request from 'supertest';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -47,6 +48,16 @@ jest.mock('../../../../src/config', () => ({
   TURNSTILE_ENFORCED: false,
   TURNSTILE_ALLOWED_HOSTNAMES: 'dydx.trade',
   TURNSTILE_VERIFY_TIMEOUT_MS: 3_000,
+  GOOGLE_OAUTH_CLIENT_IDS: 'test-google-client',
+  APPLE_OAUTH_CLIENT_IDS: 'test-apple-client',
+}));
+
+// socialSignin verifies the OIDC token via jose.jwtVerify against the provider JWKS. Mock it so
+// these tests exercise the sign-in flow without a real signed token. Verification itself is
+// covered by oidc-verify.test.ts and oidc-verify-real.test.ts.
+jest.mock('jose', () => ({
+  ...jest.requireActual('jose'),
+  jwtVerify: jest.fn(),
 }));
 
 const EMAIL_REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address';
@@ -115,6 +126,11 @@ describe('TurnkeyController', () => {
 
     // Replace the private policyEngine property with our mock
     (controller as any).policyEngine = mockPolicyEngine;
+
+    // Default: OIDC token verifies to a verified email. Individual tests can override.
+    jest.mocked(jwtVerify).mockResolvedValue({
+      payload: { email: 'test@gmail.com', email_verified: true, sub: 'google-sub' },
+    } as any);
 
     await TurnkeyUsersTable.create(mockUser);
     await TurnkeyUsersTable.create(mockUser2);
