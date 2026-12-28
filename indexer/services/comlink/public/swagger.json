@@ -2223,7 +2223,7 @@
         "properties": {
           "signinMethod": {
             "$ref": "#/components/schemas/SigninMethod",
-            "description": "The authentication method to use (EMAIL, SOCIAL, or PASSKEY)"
+            "description": "The authentication method to use (EMAIL, SOCIAL, or PASSKEY). EMAIL is retired: use the\n/turnkey/otp routes instead. Unless it has been switched back on, it is refused with a 400\nwhose error has type EMAIL_SIGNIN_RETIRED."
           },
           "userEmail": {
             "type": "string",
