@@ -58,6 +58,9 @@ type MemClob interface {
 		subaccountId satypes.SubaccountId,
 		side Order_Side,
 	) ([]Order, error)
+	OperationsQueueFullForTaker(
+		order Order,
+	) bool
 	PlaceOrder(
 		ctx sdk.Context,
 		order Order,

@@ -141,9 +141,12 @@ func TestClobDecorator_MsgPlaceOrder(t *testing.T) {
 		"Successfully places transfer and stateful order within the same transaction": {
 			msgs: []sdk.Msg{constants.Msg_Transfer, constants.Msg_PlaceOrder_LongTerm},
 			setupMocks: func(ctx sdk.Context, mck *mocks.ClobKeeper, sendingmck *mocks.SendingKeeper) {
+				isBranchedCtx := mock.MatchedBy(func(got sdk.Context) bool {
+					return got.MultiStore() != ctx.MultiStore()
+				})
 				mck.On(
 					"PlaceStatefulOrder",
-					ctx,
+					isBranchedCtx,
 					constants.Msg_PlaceOrder_LongTerm,
 					false,
 				).Return(
@@ -151,7 +154,7 @@ func TestClobDecorator_MsgPlaceOrder(t *testing.T) {
 				)
 				sendingmck.On(
 					"ProcessTransfer",
-					ctx,
+					isBranchedCtx,
 					constants.Msg_Transfer.Transfer,
 				).Return(
 					nil,
@@ -585,8 +588,11 @@ func TestClobDecorator_ValidatesMsgsInAllModes(t *testing.T) {
 		"ReCheckTx: places a valid stateful order + transfer combo": {
 			msgs: validComboMsgs,
 			setupMocks: func(ctx sdk.Context, mck *mocks.ClobKeeper, sendingmck *mocks.SendingKeeper) {
-				mck.On("PlaceStatefulOrder", ctx, constants.Msg_PlaceOrder_LongTerm, false).Return(nil)
-				sendingmck.On("ProcessTransfer", ctx, constants.Msg_Transfer.Transfer).Return(nil)
+				isBranchedCtx := mock.MatchedBy(func(got sdk.Context) bool {
+					return got.MultiStore() != ctx.MultiStore()
+				})
+				mck.On("PlaceStatefulOrder", isBranchedCtx, constants.Msg_PlaceOrder_LongTerm, false).Return(nil)
+				sendingmck.On("ProcessTransfer", isBranchedCtx, constants.Msg_Transfer.Transfer).Return(nil)
 			},
 			useWithIsRecheckTxContext: true,
 			expectedErr:               nil,
@@ -669,6 +675,36 @@ func TestClobDecorator_RejectsOversizedShortTermTx(t *testing.T) {
 			runTestCase(t, tc)
 		})
 	}
+}
+
+func TestClobDecorator_RejectsFeePaddedShortTermTx(t *testing.T) {
+	ctx, _, _ := sdktest.NewSdkContextWithMultistore()
+	ctx = ctx.WithIsCheckTx(true).WithTxBytes(make([]byte, 512))
+
+	mockClobKeeper := &mocks.ClobKeeper{}
+	mockClobKeeper.On("Logger", mock.Anything).Return(log.NewNopLogger()).Maybe()
+	mockClobKeeper.On("IsInMemStructuresInitialized").Return(true).Maybe()
+	mockSendingKeeper := &mocks.SendingKeeper{}
+
+	antehandler := sdk.ChainAnteDecorators(ante.NewClobDecorator(mockClobKeeper, mockSendingKeeper))
+
+	txConfig := authtx.NewTxConfig(codec.NewProtoCodec(codectypes.NewInterfaceRegistry()), authtx.DefaultSignModes)
+	builder := txConfig.NewTxBuilder()
+	require.NoError(t, builder.SetMsgs(constants.Msg_PlaceOrder))
+	builder.SetFeeAmount(sdk.NewCoins(
+		sdk.NewInt64Coin("pad001xxx", 1),
+		sdk.NewInt64Coin("pad002xxx", 1),
+	))
+
+	// Initial CheckTx rejects short-term tx with > MaxShortTermClobFeeCoins fee coins.
+	_, err := antehandler(ctx, builder.GetTx(), false)
+	require.ErrorIs(t, err, sdkerrors.ErrInvalidRequest)
+
+	// ReCheckTx and DeliverTx do not enforce this node-local admission bound.
+	_, err = antehandler(ctx.WithIsCheckTx(false).WithIsReCheckTx(true), builder.GetTx(), false)
+	require.NoError(t, err)
+	_, err = antehandler(ctx.WithIsCheckTx(false), builder.GetTx(), false)
+	require.NoError(t, err)
 }
 
 func TestClobDecorator_MsgCancelOrder(t *testing.T) {

@@ -151,6 +151,10 @@ const (
 	// PostOnlyWouldCrossMakerOrder indicates that matching the post only taker order would cross the
 	// orderbook, and was therefore canceled.
 	PostOnlyWouldCrossMakerOrder
+	// MatchGroupByteLimitReached indicates that matching stopped because the next fill would grow
+	// the taker's match group past its byte limit. The order still crosses the book, so its
+	// remaining size was not added to the orderbook.
+	MatchGroupByteLimitReached
 )
 
 // String returns a string representation of this `OrderStatus` enum.
@@ -174,6 +178,8 @@ func (os OrderStatus) String() string {
 		return "LiquidationExceededSubaccountMaxInsuranceLost"
 	case ViolatesIsolatedSubaccountConstraints:
 		return "ViolatesIsolatedSubaccountConstraints"
+	case MatchGroupByteLimitReached:
+		return "MatchGroupByteLimitReached"
 	default:
 		return "Unknown"
 	}

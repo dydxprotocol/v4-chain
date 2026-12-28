@@ -2,6 +2,8 @@ package ante
 
 import (
 	errorsmod "cosmossdk.io/errors"
+	"cosmossdk.io/store/cachekv"
+	storetypes "cosmossdk.io/store/types"
 	"github.com/cometbft/cometbft/crypto/tmhash"
 	cometbftlog "github.com/cometbft/cometbft/libs/log"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -67,18 +69,28 @@ func (cd ClobDecorator) AnteHandle(
 		return next(ctx, tx, simulate)
 	}
 
-	// Reject oversized short-term CLOB txs on initial CheckTx. These are fee- and gas-free, and their
-	// raw bytes are stored verbatim and re-emitted in the operations tx, so padding here inflates the
-	// proposed block. Node-local bound; ReCheckTx and DeliverTx are unaffected.
+	// Reject oversized or fee-padded short-term CLOB txs on initial CheckTx. These are fee- and
+	// gas-free, and their raw bytes are stored verbatim and re-emitted in the operations tx, so
+	// padding here inflates the proposed block. Node-local bound; ReCheckTx and DeliverTx are
+	// unaffected.
 	if ctx.IsCheckTx() && !ctx.IsReCheckTx() {
-		if isShortTerm, _ := IsShortTermClobMsgTx(ctx, tx); isShortTerm &&
-			len(ctx.TxBytes()) > types.MaxShortTermClobTxBytes {
-			return ctx, errorsmod.Wrapf(
-				sdkerrors.ErrTxTooLarge,
-				"short-term clob tx is %d bytes, max %d",
-				len(ctx.TxBytes()),
-				types.MaxShortTermClobTxBytes,
-			)
+		if isShortTerm, _ := IsShortTermClobMsgTx(ctx, tx); isShortTerm {
+			if len(ctx.TxBytes()) > types.MaxShortTermClobTxBytes {
+				return ctx, errorsmod.Wrapf(
+					sdkerrors.ErrTxTooLarge,
+					"short-term clob tx is %d bytes, max %d",
+					len(ctx.TxBytes()),
+					types.MaxShortTermClobTxBytes,
+				)
+			}
+			if feeTx, ok := tx.(sdk.FeeTx); ok && len(feeTx.GetFee()) > types.MaxShortTermClobFeeCoins {
+				return ctx, errorsmod.Wrapf(
+					sdkerrors.ErrInvalidRequest,
+					"short-term clob tx has %d fee coins, max %d",
+					len(feeTx.GetFee()),
+					types.MaxShortTermClobFeeCoins,
+				)
+			}
 		}
 	}
 
@@ -92,12 +104,29 @@ func (cd ClobDecorator) AnteHandle(
 
 	msgs := tx.GetMsgs()
 
+	// MsgCreateTransfer and MsgUpdateLeverage execute in the "other" tx lane AFTER
+	// MsgProposedOperations during DeliverTx. Mutating shared checkState here would let subsequent
+	// short-term orders in the same block match against uncommitted collateral or leverage, causing
+	// DeliverTx to fail MsgProposedOperations with NewlyUndercollateralized and roll back all fills,
+	// liquidations, and withdrawal-gate operations. Validate such txs on a split MultiStore that
+	// discards persistent KVStore writes (subaccount balances/leverage) while atomically persisting
+	// transient store writes (uncommitted stateful order placements/cancellations) on success.
+	// The cost is that later CheckTxs see neither side of the transfer until it commits: a further
+	// stateful order on the recipient is checked against its committed balance, and a second
+	// transfer that overdraws the sender passes CheckTx and fails in DeliverTx.
+	msgCtx := ctx
+	var deferredStore *transientPersistingMultiStore
+	if ctx.MultiStore() != nil && hasDeferredSubaccountStateMsg(msgs) {
+		deferredStore = newTransientPersistingMultiStore(ctx.MultiStore())
+		msgCtx = ctx.WithMultiStore(deferredStore)
+	}
+
 	var err error
 	for _, msg := range msgs {
 		switch msg := msg.(type) {
 		case *types.MsgCancelOrder:
 			if msg.OrderId.IsStatefulOrder() {
-				err = cd.clobKeeper.CancelStatefulOrder(ctx, msg)
+				err = cd.clobKeeper.CancelStatefulOrder(msgCtx, msg)
 			} else {
 				// No need to process short term order cancelations on `ReCheckTx`.
 				if ctx.IsReCheckTx() {
@@ -106,7 +135,7 @@ func (cd ClobDecorator) AnteHandle(
 
 				// Note that `msg.ValidateBasic` is called before the AnteHandlers.
 				// This guarantees that `MsgCancelOrder` has undergone stateless validation.
-				err = cd.clobKeeper.CancelShortTermOrder(ctx, msg)
+				err = cd.clobKeeper.CancelShortTermOrder(msgCtx, msg)
 			}
 
 			log.DebugLog(
@@ -117,7 +146,7 @@ func (cd ClobDecorator) AnteHandle(
 
 		case *types.MsgPlaceOrder:
 			if msg.Order.OrderId.IsStatefulOrder() {
-				err = cd.clobKeeper.PlaceStatefulOrder(ctx, msg, false)
+				err = cd.clobKeeper.PlaceStatefulOrder(msgCtx, msg, false)
 
 				log.DebugLog(
 					ctx, "Received new stateful order",
@@ -151,7 +180,7 @@ func (cd ClobDecorator) AnteHandle(
 				// Note that `msg.ValidateBasic` is called before all AnteHandlers.
 				// This guarantees that `MsgPlaceOrder` has undergone stateless validation.
 				orderSizeOptimisticallyFilledFromMatchingQuantums, status, err = cd.clobKeeper.PlaceShortTermOrder(
-					ctx,
+					msgCtx,
 					msg,
 				)
 
@@ -178,7 +207,7 @@ func (cd ClobDecorator) AnteHandle(
 			}
 
 			success, failures, err := cd.clobKeeper.BatchCancelShortTermOrder(
-				ctx,
+				msgCtx,
 				msg,
 			)
 			// If there are no successful cancellations and no validation errors,
@@ -201,7 +230,7 @@ func (cd ClobDecorator) AnteHandle(
 		case *sendingtypes.MsgCreateTransfer:
 			// We allow a single transfer msg to be batched with a PlaceOrder msg.
 			// This is primarily used to transfer collateral to an isolated subaccount for an isolated position order.
-			if err := cd.sendingKeeper.ProcessTransfer(ctx, msg.Transfer); err != nil {
+			if err := cd.sendingKeeper.ProcessTransfer(msgCtx, msg.Transfer); err != nil {
 				log.DebugLog(
 					ctx,
 					"Failed to process transfer msg in clob ante handler",
@@ -213,14 +242,14 @@ func (cd ClobDecorator) AnteHandle(
 		case *types.MsgUpdateLeverage:
 			// Process UpdateLeverage message - delegate to subaccounts keeper
 			// Convert from LeverageEntry slice to map
-			perpetualLeverageMap, err := types.ValidateAndConstructPerpetualLeverageMap(ctx, msg, cd.clobKeeper)
+			perpetualLeverageMap, err := types.ValidateAndConstructPerpetualLeverageMap(msgCtx, msg, cd.clobKeeper)
 			if err != nil {
 				return ctx, err
 			}
 
 			// Delegate to subaccounts keeper for leverage storage and validation
 			if err := cd.clobKeeper.GetSubaccountsKeeper().UpdateLeverage(
-				ctx,
+				msgCtx,
 				msg.SubaccountId,
 				perpetualLeverageMap,
 			); err != nil {
@@ -245,7 +274,57 @@ func (cd ClobDecorator) AnteHandle(
 		}
 	}
 
+	if deferredStore != nil {
+		deferredStore.WriteTransients()
+	}
+
 	return next(ctx, tx, simulate)
+}
+
+func hasDeferredSubaccountStateMsg(msgs []sdk.Msg) bool {
+	for _, msg := range msgs {
+		switch msg.(type) {
+		case *sendingtypes.MsgCreateTransfer, *types.MsgUpdateLeverage:
+			return true
+		}
+	}
+	return false
+}
+
+// transientPersistingMultiStore branches all persistent KVStores onto a throwaway CacheMultiStore
+// (so uncommitted subaccount balance/leverage changes never leak into shared checkState) while
+// buffering TransientStoreKey writes (uncommitted stateful order tracking) separately so they can
+// be atomically committed to the outer MultiStore only when the whole tx succeeds.
+type transientPersistingMultiStore struct {
+	storetypes.MultiStore
+	outer      storetypes.MultiStore
+	transients map[storetypes.StoreKey]*cachekv.Store
+}
+
+func newTransientPersistingMultiStore(outer storetypes.MultiStore) *transientPersistingMultiStore {
+	return &transientPersistingMultiStore{
+		MultiStore: outer.CacheMultiStore(),
+		outer:      outer,
+		transients: make(map[storetypes.StoreKey]*cachekv.Store),
+	}
+}
+
+func (s *transientPersistingMultiStore) GetKVStore(key storetypes.StoreKey) storetypes.KVStore {
+	if _, isTransient := key.(*storetypes.TransientStoreKey); isTransient {
+		if cached, ok := s.transients[key]; ok {
+			return cached
+		}
+		cached := cachekv.NewStore(s.outer.GetKVStore(key))
+		s.transients[key] = cached
+		return cached
+	}
+	return s.MultiStore.GetKVStore(key)
+}
+
+func (s *transientPersistingMultiStore) WriteTransients() {
+	for _, cached := range s.transients {
+		cached.Write()
+	}
 }
 
 // IsShortTermClobMsgTx returns `true` if the supplied `tx` consist of a single clob message

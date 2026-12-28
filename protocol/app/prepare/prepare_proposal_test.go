@@ -1271,13 +1271,19 @@ func TestGetProposedOperationsTx(t *testing.T) {
 func buildOperationsQueue(n int) []clobtypes.OperationRaw {
 	ops := make([]clobtypes.OperationRaw, n)
 	for i := 0; i < n; i++ {
-		ops[i] = clobtestutil.NewShortTermOrderPlacementOperationRaw(clobtypes.Order{
-			OrderId:      clobtypes.OrderId{SubaccountId: constants.Alice_Num0, ClientId: uint32(i), ClobPairId: 0},
-			Side:         clobtypes.Order_SIDE_BUY,
-			Quantums:     100_000_000,
-			Subticks:     50_000_000,
-			GoodTilOneof: &clobtypes.Order_GoodTilBlock{GoodTilBlock: 25},
-		})
+		ops[i] = clobtypes.OperationRaw{
+			Operation: &clobtypes.OperationRaw_OrderRemoval{
+				OrderRemoval: &clobtypes.OrderRemoval{
+					OrderId: clobtypes.OrderId{
+						SubaccountId: constants.Alice_Num0,
+						ClientId:     uint32(i),
+						OrderFlags:   clobtypes.OrderIdFlags_LongTerm,
+						ClobPairId:   0,
+					},
+					RemovalReason: clobtypes.OrderRemoval_REMOVAL_REASON_UNDERCOLLATERALIZED,
+				},
+			},
+		}
 	}
 	return ops
 }
@@ -1417,4 +1423,79 @@ func createMockTxConfig(setMsgsError error, allTxEncoders []sdk.TxEncoder) *mock
 	mockTxConfig.On("TxDecoder").Return(encoding.GetTestEncodingCfg().TxConfig.TxDecoder())
 
 	return &mockTxConfig
+}
+
+func TestGetProposedOperationsTx_CausalGroupTruncation(t *testing.T) {
+	txConfig := encoding.GetTestEncodingCfg().TxConfig
+
+	gateOp := clobtypes.OperationRaw{
+		Operation: &clobtypes.OperationRaw_Match{
+			Match: &clobtypes.ClobMatch{
+				Match: &clobtypes.ClobMatch_MatchPerpetualDeleveraging{
+					MatchPerpetualDeleveraging: &clobtypes.MatchPerpetualDeleveraging{
+						Liquidated:  constants.Bob_Num0,
+						PerpetualId: 0,
+						Fills:       nil,
+					},
+				},
+			},
+		},
+	}
+
+	makePlacement := func(clientId uint32) clobtypes.OperationRaw {
+		return clobtestutil.NewShortTermOrderPlacementOperationRaw(clobtypes.Order{
+			OrderId:      clobtypes.OrderId{SubaccountId: constants.Alice_Num0, ClientId: clientId, ClobPairId: 0},
+			Side:         clobtypes.Order_SIDE_SELL,
+			Quantums:     100_000_000,
+			Subticks:     50_000_000,
+			GoodTilOneof: &clobtypes.Order_GoodTilBlock{GoodTilBlock: 25},
+		})
+	}
+
+	// Queue layout: [gateOp, 20 placements of an unfittable group, MatchOrders].
+	ops := make([]clobtypes.OperationRaw, 0, 22)
+	ops = append(ops, gateOp)
+	for i := uint32(0); i < 20; i++ {
+		ops = append(ops, makePlacement(i))
+	}
+	ops = append(ops, clobtypes.OperationRaw{
+		Operation: &clobtypes.OperationRaw_Match{
+			Match: &clobtypes.ClobMatch{
+				Match: &clobtypes.ClobMatch_MatchOrders{
+					MatchOrders: &clobtypes.MatchOrders{
+						TakerOrderId: clobtypes.OrderId{SubaccountId: constants.Alice_Num0, ClientId: 19, ClobPairId: 0},
+						Fills: []clobtypes.MakerFill{
+							{
+								FillAmount:   100_000_000,
+								MakerOrderId: clobtypes.OrderId{SubaccountId: constants.Alice_Num0, ClientId: 0, ClobPairId: 0},
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+
+	mockClobKeeper := mocks.PrepareClobKeeper{}
+	mockClobKeeper.On("GetOperations", mock.Anything, mock.Anything).
+		Return(&clobtypes.MsgProposedOperations{OperationsQueue: ops})
+
+	halfTx, err := prepare.EncodeMsgsIntoTxBytes(
+		txConfig,
+		&clobtypes.MsgProposedOperations{OperationsQueue: ops[:10]},
+	)
+	require.NoError(t, err)
+
+	// Budget fits gateOp + ~9 placements, but NOT the consuming MatchOrders at index 21.
+	// Causal-group trimming must strip all trailing orphan placements and keep only gateOp.
+	resp, err := prepare.GetProposedOperationsTx(ctx, txConfig, &mockClobKeeper, uint64(len(halfTx)+16))
+	require.NoError(t, err)
+	require.Equal(t, 1, resp.NumOperations)
+
+	decodedTx, err := txConfig.TxDecoder()(resp.Tx)
+	require.NoError(t, err)
+	proposedOps, ok := decodedTx.GetMsgs()[0].(*clobtypes.MsgProposedOperations)
+	require.True(t, ok)
+	require.Len(t, proposedOps.OperationsQueue, 1)
+	require.Equal(t, gateOp, proposedOps.OperationsQueue[0])
 }
