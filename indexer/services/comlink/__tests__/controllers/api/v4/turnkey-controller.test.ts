@@ -27,6 +27,7 @@ import {
   extractEmailFromOidcToken,
   parseOtpVerificationToken,
 } from '../../../../src/lib/turnkey-helpers';
+import { isSigninMethodEnabled } from '../../../../src/lib/turnkey-signin-toggle';
 import { isAllowedMagicLink } from '../../../../src/lib/utils';
 import { SigninMethod, TurnkeyClientSignature } from '../../../../src/types';
 
@@ -38,6 +39,8 @@ jest.mock('../../../../src/config', () => ({
   TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
   TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
   TURNKEY_BLOCK_EMAIL_ALIASES: true,
+  TURNKEY_SIGNIN_ENABLED: true,
+  TURNKEY_SIGNIN_DISABLED_METHODS: '',
   TURNSTILE_SECRET_KEY: '',
   TURNSTILE_ENFORCED: false,
   TURNSTILE_ALLOWED_HOSTNAMES: 'dydx.trade',
@@ -119,6 +122,77 @@ describe('TurnkeyController', () => {
     // No cleanup needed for these tests
     await dbHelpers.clearData();
     await dbHelpers.teardown();
+  });
+
+  describe('sign-in kill switch (TURNKEY_SIGNIN_ENABLED / TURNKEY_SIGNIN_DISABLED_METHODS)', () => {
+    afterEach(() => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = '';
+    });
+
+    it('enables a method only when sign-in is on and the method is not disabled', () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = ' Social , email ';
+      expect(isSigninMethodEnabled(SigninMethod.SOCIAL)).toBe(false);
+      expect(isSigninMethodEnabled(SigninMethod.EMAIL)).toBe(false);
+      expect(isSigninMethodEnabled(SigninMethod.PASSKEY)).toBe(true);
+
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = '';
+      expect(isSigninMethodEnabled(SigninMethod.SOCIAL)).toBe(true);
+
+      // The global switch overrides the per-method list.
+      (config as any).TURNKEY_SIGNIN_ENABLED = false;
+      expect(isSigninMethodEnabled(SigninMethod.SOCIAL)).toBe(false);
+      expect(isSigninMethodEnabled(SigninMethod.PASSKEY)).toBe(false);
+    });
+
+    it('refuses sign-in with 503 when TURNKEY_SIGNIN_ENABLED is off (the default)', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = false;
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .post('/signin')
+        .send({
+          signinMethod: SigninMethod.SOCIAL,
+          provider: 'google',
+          oidcToken: 'token',
+          targetPublicKey: 'target-public-key',
+        });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
+
+    it('refuses a disabled method with 503 while sign-in is on', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = 'social';
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .post('/signin')
+        .send({
+          signinMethod: SigninMethod.SOCIAL,
+          provider: 'google',
+          oidcToken: 'token',
+          targetPublicKey: 'target-public-key',
+        });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
+
+    it('refuses GET /appleLoginRedirect when social is disabled', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = 'social';
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .get('/appleLoginRedirect')
+        .query({ state: 'target-public-key', code: 'code' });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
+
+    it('refuses POST /otp/init when sign-in is off', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = false;
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .post('/otp/init')
+        .send({ userEmail: 'test@gmail.com' });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
   });
 
   describe('POST /signin', () => {
