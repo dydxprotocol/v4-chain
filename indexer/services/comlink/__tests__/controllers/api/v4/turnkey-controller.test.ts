@@ -28,6 +28,7 @@ import {
   extractEmailFromOidcToken,
   parseOtpVerificationToken,
 } from '../../../../src/lib/turnkey-helpers';
+import { isSigninMethodEnabled } from '../../../../src/lib/turnkey-signin-toggle';
 import { isAllowedMagicLink } from '../../../../src/lib/utils';
 import { SigninMethod, TurnkeyClientSignature } from '../../../../src/types';
 
@@ -39,6 +40,9 @@ jest.mock('../../../../src/config', () => ({
   TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: true,
   TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: '',
   TURNKEY_LEGACY_EMAIL_SIGNIN_ENABLED: true,
+  TURNKEY_BLOCK_EMAIL_ALIASES: true,
+  TURNKEY_SIGNIN_ENABLED: true,
+  TURNKEY_SIGNIN_DISABLED_METHODS: '',
   TURNSTILE_SECRET_KEY: '',
   TURNSTILE_ENFORCED: false,
   TURNSTILE_ALLOWED_HOSTNAMES: 'dydx.trade',
@@ -46,6 +50,7 @@ jest.mock('../../../../src/config', () => ({
 }));
 
 const EMAIL_REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address';
+const PLUS_ALIAS_REFUSED_MESSAGE: string = 'Email addresses with a "+" alias cannot be used';
 
 describe('TurnkeyController', () => {
   let mockParentApiClient: TurnkeyApiClient;
@@ -119,6 +124,77 @@ describe('TurnkeyController', () => {
     // No cleanup needed for these tests
     await dbHelpers.clearData();
     await dbHelpers.teardown();
+  });
+
+  describe('sign-in kill switch (TURNKEY_SIGNIN_ENABLED / TURNKEY_SIGNIN_DISABLED_METHODS)', () => {
+    afterEach(() => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = '';
+    });
+
+    it('enables a method only when sign-in is on and the method is not disabled', () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = ' Social , email ';
+      expect(isSigninMethodEnabled(SigninMethod.SOCIAL)).toBe(false);
+      expect(isSigninMethodEnabled(SigninMethod.EMAIL)).toBe(false);
+      expect(isSigninMethodEnabled(SigninMethod.PASSKEY)).toBe(true);
+
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = '';
+      expect(isSigninMethodEnabled(SigninMethod.SOCIAL)).toBe(true);
+
+      // The global switch overrides the per-method list.
+      (config as any).TURNKEY_SIGNIN_ENABLED = false;
+      expect(isSigninMethodEnabled(SigninMethod.SOCIAL)).toBe(false);
+      expect(isSigninMethodEnabled(SigninMethod.PASSKEY)).toBe(false);
+    });
+
+    it('refuses sign-in with 503 when TURNKEY_SIGNIN_ENABLED is off (the default)', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = false;
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .post('/signin')
+        .send({
+          signinMethod: SigninMethod.SOCIAL,
+          provider: 'google',
+          oidcToken: 'token',
+          targetPublicKey: 'target-public-key',
+        });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
+
+    it('refuses a disabled method with 503 while sign-in is on', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = 'social';
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .post('/signin')
+        .send({
+          signinMethod: SigninMethod.SOCIAL,
+          provider: 'google',
+          oidcToken: 'token',
+          targetPublicKey: 'target-public-key',
+        });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
+
+    it('refuses GET /appleLoginRedirect when social is disabled', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = true;
+      (config as any).TURNKEY_SIGNIN_DISABLED_METHODS = 'social';
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .get('/appleLoginRedirect')
+        .query({ state: 'target-public-key', code: 'code' });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
+
+    it('refuses POST /otp/init when sign-in is off', async () => {
+      (config as any).TURNKEY_SIGNIN_ENABLED = false;
+      const response = await request(express().use(express.json()).use(turnkeyRouter))
+        .post('/otp/init')
+        .send({ userEmail: 'test@gmail.com' });
+      expect(response.status).toEqual(503);
+      expect(response.body.errors[0].type).toEqual('SIGNIN_DISABLED');
+    });
   });
 
   describe('POST /signin', () => {
@@ -302,6 +378,47 @@ describe('TurnkeyController', () => {
         });
 
         expect(response.organizationId).toEqual('disposable-domain-suborg-id');
+        expect(jest.mocked(mockParentApiClient.emailAuth)).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses a sign-up from an alias without a sub-org or an email', async () => {
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockClear();
+
+        await expect(controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'New-User+Alias@gmail.com',
+          targetPublicKey: 'target-public-key',
+        })).rejects.toThrow(PLUS_ALIAS_REFUSED_MESSAGE);
+
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
+        expect(jest.mocked(mockParentApiClient.emailAuth)).not.toHaveBeenCalled();
+        expect(await TurnkeyUsersTable.findByEmail('new-user+alias@gmail.com')).toBeUndefined();
+      });
+
+      it('still signs in an existing user who signed up with an alias', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'alias-suborg-id',
+          email: 'existing-user+alias@gmail.com',
+          evm_address: '0x6234567890123456789012345678901234567890',
+          svm_address: 'svm6234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+        jest.mocked(mockParentApiClient.createSubOrganization).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockClear();
+        jest.mocked(mockParentApiClient.emailAuth).mockResolvedValue({
+          activity: { result: { emailAuthResult: { apiKeyId: 'api-key-id', userId: 'user-id' } } },
+        } as any);
+
+        const response = await controller.signIn({
+          signinMethod: SigninMethod.EMAIL,
+          userEmail: 'Existing-User+Alias@gmail.com',
+          targetPublicKey: 'target-public-key',
+        });
+
+        expect(response.organizationId).toEqual('alias-suborg-id');
+        expect(jest.mocked(mockParentApiClient.createSubOrganization)).not.toHaveBeenCalled();
         expect(jest.mocked(mockParentApiClient.emailAuth)).toHaveBeenCalledTimes(1);
       });
     });
@@ -707,6 +824,39 @@ describe('TurnkeyController', () => {
 
         expect(response.otpId).toEqual('otp-id-disposable');
         expect(mockParentApiClient.initOtp).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses a sign-up from an alias without requesting an OTP', async () => {
+        await expect(
+          controller.initOtp({ userEmail: 'Otp-New-User+Alias@gmail.com' }),
+        ).rejects.toThrow(PLUS_ALIAS_REFUSED_MESSAGE);
+
+        expect(mockParentApiClient.initOtp).not.toHaveBeenCalled();
+        expect(mockParentApiClient.createSubOrganization).not.toHaveBeenCalled();
+      });
+
+      it('still requests an OTP for an existing user who signed up with an alias', async () => {
+        await TurnkeyUsersTable.create({
+          ...mockUser,
+          suborg_id: 'otp-alias-suborg-id',
+          email: 'otp-existing-user+alias@gmail.com',
+          evm_address: '0x7234567890123456789012345678901234567890',
+          svm_address: 'svm7234567890123456789012345678901234567890',
+          dydx_address: undefined,
+        });
+        jest.mocked(mockParentApiClient.initOtp).mockResolvedValueOnce({
+          otpId: 'otp-id-alias',
+          otpEncryptionTargetBundle: 'enclave-target-bundle',
+        } as any);
+
+        const response = await controller.initOtp({
+          userEmail: 'Otp-Existing-User+Alias@gmail.com',
+        });
+
+        expect(response.otpId).toEqual('otp-id-alias');
+        expect(mockParentApiClient.initOtp).toHaveBeenCalledWith(
+          expect.objectContaining({ contact: 'otp-existing-user+alias@gmail.com' }),
+        );
       });
     });
 

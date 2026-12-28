@@ -10,8 +10,14 @@ export enum EmailRejectReason {
   RESERVED_DOMAIN = 'reserved_domain',
   BLOCKED_DOMAIN = 'blocked_domain',
   DISPOSABLE_DOMAIN = 'disposable_domain',
+  PLUS_ALIAS = 'plus_alias',
   NO_MAIL_SERVER = 'no_mail_server',
 }
+
+const REFUSED_MESSAGE: string = 'Sign-in emails cannot be sent to this address, please use a ' +
+  'different email address';
+const PLUS_ALIAS_REFUSED_MESSAGE: string = 'Email addresses with a "+" alias cannot be used to ' +
+  'sign up, please use the address without the alias';
 
 // Names set aside for documentation and testing (RFC 2606, RFC 6761). Nobody receives mail there.
 const RESERVED_DOMAINS: string[] = [
@@ -53,6 +59,12 @@ function isDisposable(candidates: string[]): boolean {
   }
   const exceptions: string[] = parseDomainList(config.TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS);
   return !candidates.some((candidate: string) => exceptions.includes(candidate));
+}
+
+// Whether the address is a plus alias, e.g. user+tag@gmail.com, which Gmail and most other
+// providers deliver to user@gmail.com.
+function isPlusAlias(email: string): boolean {
+  return email.slice(0, email.lastIndexOf('@')).includes('+');
 }
 
 async function hasRecords(lookup: Promise<unknown[]>): Promise<boolean> {
@@ -145,6 +157,11 @@ export async function getEmailRejectReason(
   ) {
     return EmailRejectReason.DISPOSABLE_DOMAIN;
   }
+  // One inbox has any number of aliases, and each would be a separate account. A user who
+  // already signed up with an alias keeps it: refusing them would lock them out of their wallet.
+  if (config.TURNKEY_BLOCK_EMAIL_ALIASES && !isExistingUser && isPlusAlias(email)) {
+    return EmailRejectReason.PLUS_ALIAS;
+  }
   if (config.TURNKEY_EMAIL_MX_CHECK_ENABLED && await lacksMailServer(domain)) {
     return EmailRejectReason.NO_MAIL_SERVER;
   }
@@ -152,8 +169,8 @@ export async function getEmailRejectReason(
 }
 
 /**
- * Throws a TurnkeyError if a sign-in email to `email` would not be delivered, so that it is never
- * sent.
+ * Throws a TurnkeyError if a sign-in email to `email` would not be delivered, or `email` may not
+ * be used to sign up, so that the email is never sent.
  */
 export async function assertEmailDeliverable(
   email: string,
@@ -172,6 +189,6 @@ export async function assertEmailDeliverable(
     isExistingUser,
   });
   throw new TurnkeyError(
-    'Sign-in emails cannot be sent to this address, please use a different email address',
+    reason === EmailRejectReason.PLUS_ALIAS ? PLUS_ALIAS_REFUSED_MESSAGE : REFUSED_MESSAGE,
   );
 }

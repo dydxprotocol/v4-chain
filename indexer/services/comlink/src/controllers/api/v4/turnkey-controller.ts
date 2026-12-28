@@ -23,6 +23,7 @@ import { NotFoundError, TurnkeyError } from '../../../lib/errors';
 import { create4xxResponse, handleControllerError } from '../../../lib/helpers';
 import { rateLimiterMiddleware } from '../../../lib/rate-limit';
 import { extractEmailFromOidcToken, TurnkeyHelpers } from '../../../lib/turnkey-helpers';
+import { signinMethodEnabled } from '../../../lib/turnkey-signin-toggle';
 import { turnstileMiddleware } from '../../../lib/turnstile';
 import { getIpAddr, ipRateLimitKey } from '../../../lib/utils';
 import {
@@ -481,6 +482,7 @@ function legacyEmailSigninMiddleware(
 
 router.post(
   '/signin',
+  signinMethodEnabled((req: express.Request) => req.body?.signinMethod),
   rateLimiterMiddleware(defaultRateLimiter),
   rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, turnkeyIpKey),
   ...CheckSignInSchema,
@@ -540,6 +542,7 @@ function pickClientSignature(sig: TurnkeyClientSignature): TurnkeyClientSignatur
 
 router.post(
   '/otp/init',
+  signinMethodEnabled(SigninMethod.EMAIL),
   rateLimiterMiddleware(defaultRateLimiter),
   rateLimiterMiddleware(turnkeyIpRateLimiter, undefined, turnkeyIpKey),
   ...CheckTurnkeyOtpInitSchema,
@@ -575,6 +578,7 @@ router.post(
 
 router.post(
   '/otp/verify',
+  signinMethodEnabled(SigninMethod.EMAIL),
   rateLimiterMiddleware(defaultRateLimiter),
   rateLimiterMiddleware(turnkeyOtpVerifyRateLimiter, undefined, turnkeyIpKey),
   ...CheckTurnkeyOtpVerifySchema,
@@ -609,6 +613,7 @@ router.post(
 
 router.post(
   '/otp/login',
+  signinMethodEnabled(SigninMethod.EMAIL),
   rateLimiterMiddleware(defaultRateLimiter),
   rateLimiterMiddleware(turnkeyOtpVerifyRateLimiter, undefined, turnkeyIpKey),
   ...CheckTurnkeyOtpLoginSchema,
@@ -764,6 +769,7 @@ router.post(
 
 router.get(
   '/appleLoginRedirect',
+  signinMethodEnabled(SigninMethod.SOCIAL),
   rateLimiterMiddleware(defaultRateLimiter),
   ...CheckAppleLoginRedirectSchema,
   handleValidationErrors,

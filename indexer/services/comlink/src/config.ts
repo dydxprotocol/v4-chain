@@ -153,6 +153,15 @@ export const configSchema = {
   // Origin (and optional path prefix) a client-supplied magic link must have.
   TURNKEY_MAGIC_LINK_VALIDATION: parseString({ default: 'https://dydx.trade/' }),
   TURNKEY_ORGANIZATION_ID: parseString({ default: '' }),
+  // Master switch for Turnkey sign-in. Defaults off so that a fresh or recovered deployment does
+  // not accept sign-ins until an operator turns them on. While off, every Turnkey sign-in route
+  // answers 503.
+  TURNKEY_SIGNIN_ENABLED: parseBoolean({ default: false }),
+  // Comma-separated Turnkey sign-in methods (email, social, passkey) to refuse with 503 even when
+  // TURNKEY_SIGNIN_ENABLED is on, without taking comlink down or redeploying. Lets a method that
+  // is being abused (for example social) be stopped while the others keep working. Empty disables
+  // no method.
+  TURNKEY_SIGNIN_DISABLED_METHODS: parseString({ default: '' }),
   SOLANA_SPONSOR_PUBLIC_KEY: parseString({ default: '' }),
   // Default slippage tolerance for Skip bridge routes, in percent units
   // ('0.1' = 0.1%). The effective tolerance per route is the smaller of this
@@ -186,6 +195,9 @@ export const configSchema = {
       'passmail.net', 'passmail.com', 'passinbox.com', 'passfwd.com',
     ].join(','),
   }),
+  // Refuse sign-ups from plus aliases (user+tag@gmail.com) on any domain: one inbox has any
+  // number of them, each of which would be a separate account. Existing users are not affected.
+  TURNKEY_BLOCK_EMAIL_ALIASES: parseBoolean({ default: true }),
   // Refuse domains that DNS says have no mail server. A lookup that fails or times out allows
   // the address.
   TURNKEY_EMAIL_MX_CHECK_ENABLED: parseBoolean({ default: true }),
