@@ -8481,7 +8481,7 @@ Request interface for user sign-in operations
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
-|signinMethod|[SigninMethod](#schemasigninmethod)|true|none|The authentication method to use (EMAIL, SOCIAL, or PASSKEY)|
+|signinMethod|[SigninMethod](#schemasigninmethod)|true|none|The authentication method to use (EMAIL, SOCIAL, or PASSKEY). EMAIL is retired: use the<br />/turnkey/otp routes instead. Unless it has been switched back on, it is refused with a 400<br />whose error has type EMAIL_SIGNIN_RETIRED.|
 |userEmail|string|false|none|User's email address (required for EMAIL signin method)|
 |targetPublicKey|string|false|none|Target public key for authentication (required for EMAIL and SOCIAL signin methods)|
 |provider|string|false|none|OAuth provider name (required for SOCIAL signin method)|
