@@ -233,6 +233,13 @@ export const configSchema = {
   APPLE_PRIVATE_KEY: parseString({ default: '' }),
   APPLE_APP_SCHEME: parseString({ default: 'dydxV4' }),
 
+  // Comma-separated OAuth client ids that a social sign-in OIDC token's `aud` must match. A token
+  // minted for any other client is refused, so it cannot be used to create or take over a Turnkey
+  // sub-organization. Social sign-in for a provider is refused until its client ids are set.
+  GOOGLE_OAUTH_CLIENT_IDS: parseString({ default: '' }),
+  // Allowed audiences for Apple ID tokens. Falls back to APPLE_SERVICE_ID when unset.
+  APPLE_OAUTH_CLIENT_IDS: parseString({ default: '' }),
+
   // webhook ids, defaults to the production webhook id.
   ETHEREUM_WEBHOOK_ID: parseString({ default: 'wh_ctbkt6y9hez91xr2' }),
   ARBITRUM_WEBHOOK_ID: parseString({ default: 'wh_ltwqwcsrx1b8lgry' }),
