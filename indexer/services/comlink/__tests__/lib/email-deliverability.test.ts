@@ -21,6 +21,7 @@ describe('email-deliverability', () => {
     TURNKEY_BLOCKED_EMAIL_DOMAINS: config.TURNKEY_BLOCKED_EMAIL_DOMAINS,
     TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS: config.TURNKEY_BLOCK_DISPOSABLE_EMAIL_DOMAINS,
     TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS: config.TURNKEY_DISPOSABLE_EMAIL_DOMAIN_EXCEPTIONS,
+    TURNKEY_BLOCK_EMAIL_ALIASES: config.TURNKEY_BLOCK_EMAIL_ALIASES,
     TURNKEY_EMAIL_MX_CHECK_ENABLED: config.TURNKEY_EMAIL_MX_CHECK_ENABLED,
     TURNKEY_EMAIL_MX_CHECK_TIMEOUT_MS: config.TURNKEY_EMAIL_MX_CHECK_TIMEOUT_MS,
   };
@@ -160,6 +161,57 @@ describe('email-deliverability', () => {
     });
   });
 
+  describe('plus aliases', () => {
+    it.each([
+      'user+alias@gmail.com',
+      'User+Alias@Gmail.com',
+      'user+1@googlemail.com',
+      'first.last+dydx@outlook.com',
+      'user+a+b@proton.me',
+      'user+@gmail.com',
+      '+alias@gmail.com',
+      '"user+alias"@gmail.com',
+    ])('refuses a sign-up from %s', async (email: string) => {
+      expect(await getEmailRejectReason(email, false)).toEqual(EmailRejectReason.PLUS_ALIAS);
+    });
+
+    it('allows an existing user', async () => {
+      expect(await getEmailRejectReason('user+alias@gmail.com', true)).toBeUndefined();
+    });
+
+    it('allows a sign-up when the check is off', async () => {
+      config.TURNKEY_BLOCK_EMAIL_ALIASES = false;
+
+      expect(await getEmailRejectReason('user+alias@gmail.com', false)).toBeUndefined();
+    });
+
+    it.each([
+      'user@gmail.com',
+      'first.last@gmail.com',
+      'first-last@gmail.com',
+      'first_last@gmail.com',
+    ])('allows a sign-up from %s', async (email: string) => {
+      expect(await getEmailRejectReason(email, false)).toBeUndefined();
+    });
+
+    it('reports the domain instead when it is refused too', async () => {
+      expect(await getEmailRejectReason('user+alias@example.com', false))
+        .toEqual(EmailRejectReason.RESERVED_DOMAIN);
+      expect(await getEmailRejectReason('user+alias@euploading.com', false))
+        .toEqual(EmailRejectReason.BLOCKED_DOMAIN);
+      expect(await getEmailRejectReason('user+alias@mailinator.com', false))
+        .toEqual(EmailRejectReason.DISPOSABLE_DOMAIN);
+    });
+
+    it('does no lookup for an alias', async () => {
+      config.TURNKEY_EMAIL_MX_CHECK_ENABLED = true;
+
+      expect(await getEmailRejectReason('user+alias@gmail.com', false))
+        .toEqual(EmailRejectReason.PLUS_ALIAS);
+      expect(resolveMx).not.toHaveBeenCalled();
+    });
+  });
+
   describe('mail server check', () => {
     beforeEach(() => {
       config.TURNKEY_EMAIL_MX_CHECK_ENABLED = true;
@@ -274,6 +326,26 @@ describe('email-deliverability', () => {
         1,
         { reason: EmailRejectReason.RESERVED_DOMAIN },
       );
+    });
+
+    it('tells a sign-up from an alias to use the address without it', async () => {
+      const increment = jest.spyOn(stats, 'increment');
+
+      await expect(assertEmailDeliverable('user+alias@gmail.com', false)).rejects.toThrow(
+        new TurnkeyError(
+          'Email addresses with a "+" alias cannot be used to sign up, please use the address ' +
+          'without the alias',
+        ),
+      );
+      expect(increment).toHaveBeenCalledWith(
+        'comlink.turnkey_email_rejected',
+        1,
+        { reason: EmailRejectReason.PLUS_ALIAS },
+      );
+    });
+
+    it('resolves for an existing user who signed up with an alias', async () => {
+      await expect(assertEmailDeliverable('user+alias@gmail.com', true)).resolves.toBeUndefined();
     });
   });
 });
